@@ -106,6 +106,7 @@ static TopoDS_Wire WireFromList(NCollection_List<TopoDS_Shape>& Edges)
   while (!Edges.IsEmpty())
   {
     NCollection_List<TopoDS_Shape>::Iterator itl(Edges);
+    bool                                     found = false;
     for (; itl.More(); itl.Next())
     {
       anEdge = TopoDS::Edge(itl.Value());
@@ -131,17 +132,17 @@ static TopoDS_Wire WireFromList(NCollection_List<TopoDS_Shape>& Edges)
           anEdge.Reverse();
           V2 = V3;
         }
+        found = true;
         break;
       }
     }
-    if (!itl.More())
+    if (found)
     {
-      Message::SendWarning() << "Warning: WireFromList: can't find the next edge. The wire is not "
-                                "complete, some edges are lost.";
-      break;
+      BB.Add(aWire, anEdge);
+      Edges.Remove(itl);
     }
-    BB.Add(aWire, anEdge);
-    Edges.Remove(itl);
+    else
+      break;
   }
 
   aWire.Closed(true);
