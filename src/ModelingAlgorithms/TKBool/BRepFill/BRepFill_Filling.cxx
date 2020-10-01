@@ -589,21 +589,21 @@ void BRepFill_Filling::FindExtremitiesOfHoles(const NCollection_List<TopoDS_Shap
 
 void BRepFill_Filling::Build()
 {
-  myBuilder.reset(new GeomPlate_BuildPlateSurface(myDegree,
+  auto thebuild = new GeomPlate_BuildPlateSurface(myDegree,
                                                   myNbPtsOnCur,
                                                   myNbIter,
                                                   myTol2d,
                                                   myTol3d,
                                                   myTolAng,
                                                   myTolCurv,
-                                                  myAnisotropie));
-
+                                                  myAnisotropie);
   if (myBoundary.IsEmpty())
   {
     myIsDone = false;
     return;
   }
 
+  myBuilder.reset(thebuild);
   TopoDS_Edge CurEdge;
   TopoDS_Face CurFace;
   int         i, j;
