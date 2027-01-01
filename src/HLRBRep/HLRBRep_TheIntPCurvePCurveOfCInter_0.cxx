@@ -78,5 +78,41 @@ namespace
 extern "C" Standard_EXPORT void HLRBRep_SetSearchGap (int theIsOn) { sgOn = theIsOn != 0; if (sgOn) sgAsked = sgDeeper = 0; if (!sgOn && sgFile() != nullptr) std::fflush (sgFile()); }
 extern "C" Standard_EXPORT long HLRBRep_NbGapsAsked (int theDeeperOnly) { return theDeeperOnly ? sgDeeper : sgAsked; }
 
+// 0045: with the flag set on this thread, and only beside 0030's precision: a stretch two lines run beside each other on is searched as often as its sizes ask for
+// (its length, the precision, the gap, how far its pieces are off), not at most NBITER_MAX_POLYGON times. 1: so; 2: both ways, every difference said, the old answer
+// used; 3: both, the new one used. ES_DBG_HLR_PIECES=<file>: a line per stretch and per difference (debug only).
+#include <algorithm>
+#include <chrono>
+#include <string>
+#include <vector>
+#include <IntRes2d_IntersectionPoint.hxx>
+#include <IntRes2d_IntersectionSegment.hxx>
+namespace
+{
+  struct ScLevel { double length = 0; int pieces1 = 0, pieces2 = 0; };
+  struct ScPlace { double from, to; };
+  thread_local int  scMode = 0;
+  thread_local bool scRun = false;
+  thread_local std::vector<ScLevel> scLevels;
+  thread_local long scAsked = 0, scAgain = 0, scCoarse = 0, scMost = 0, scDeepest = 0, scPairs = 0, scOther = 0;
+  thread_local double scPoints = 0, scOldMs = 0, scNewMs = 0;
+  std::FILE* scFile()
+  {
+    static std::FILE* f = [] { const char* p = std::getenv ("ES_DBG_HLR_PIECES"); return p != nullptr && *p != 0 ? std::fopen (p, "a") : (std::FILE* )nullptr; }();
+    return f;
+  }
+}
+extern "C" Standard_EXPORT void HLRBRep_SetSearchPieces (int theMode)
+{
+  scMode = theMode; scRun = false;
+  if (theMode != 0) { scAsked = scAgain = scCoarse = scMost = scDeepest = scPairs = scOther = 0; scPoints = scOldMs = scNewMs = 0; } else { scLevels.clear(); if (scFile() != nullptr) std::fflush (scFile()); }
+}
+// stretches asked, searched once more, left coarser than asked, most pieces, deepest round, pairs compared, different ones; points, ms before, ms now
+extern "C" Standard_EXPORT void HLRBRep_PiecesCounted (long* theCounts, double* theSums)
+{
+  const long n[] = {scAsked, scAgain, scCoarse, scMost, scDeepest, scPairs, scOther}; for (int i = 0; i < 7; i++) theCounts[i] = n[i];
+  theSums[0] = scPoints; theSums[1] = scOldMs; theSums[2] = scNewMs;
+}
+
 #include <IntCurve_IntPolyPolyGen.gxx>
 
