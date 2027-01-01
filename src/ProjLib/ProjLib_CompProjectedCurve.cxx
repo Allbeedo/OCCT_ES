@@ -31,6 +31,24 @@
 #include <gp_XY.hxx>
 #include <Precision.hxx>
 #include <ProjLib_CompProjectedCurve.hxx>
+
+// EngineeringStudio DEBUG (native/occt-patches/0022): with ES_DBG_PROJ=<file>, every Init logs its curve, surface, range and steps when it
+// starts, its rounds of the outer loop, of the search for a start point and of the walk along the curve (each of the first 300 rounds of a
+// kind, then every 100 000th), and a summary when it ends. Nothing it logs changes what is computed.
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+namespace
+{
+  FILE* projLog()
+  {
+    static FILE* const f = [] { const char* p = std::getenv("ES_DBG_PROJ"); return p != nullptr && *p != 0 ? std::fopen(p, "a") : nullptr; }();
+    return f;
+  }
+  double projNow() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+  bool projWorth(long n) { return n <= 300 || n % 100000 == 0; }
+  long projInits = 0;
+}
 #include <ProjLib_HCompProjectedCurve.hxx>
 #include <ProjLib_PrjResolve.hxx>
 #include <Standard_DomainError.hxx>
@@ -771,6 +789,17 @@ void ProjLib_CompProjectedCurve::Init()
   ProjLib_PrjResolve aPrjPS (*myCurve, *mySurface, 1);
 
   t = FirstU;
+  const long aProjId = ++projInits;
+  const double aProjStart = projNow();
+  long aProjOuter = 0, aProjSearch = 0, aProjWalk = 0, aProjWalkFailed = 0;
+  if (FILE* f = projLog())
+  {
+    std::fprintf(f, "%.3f Init #%ld starts: curve type %d [%.15g, %.15g], surface type %d U [%.15g, %.15g] V [%.15g, %.15g], tol U %.3g V %.3g, max dist %.3g, MinStep %.6g, MaxStep %.6g, SearchStep %.6g, GlobalMinStep %.3g, %d extrema (parallel %d)\n",
+                 projNow(), aProjId, (int)myCurve->GetType(), FirstU, LastU, (int)mySurface->GetType(), aLowBorder.X(), aUppBorder.X(),
+                 aLowBorder.Y(), aUppBorder.Y(), myTolU, myTolV, myMaxDist, MinStep, MaxStep, SearchStep, GlobalMinStep, Nend,
+                 CExt.IsDone() ? (CExt.IsParallel() ? 1 : 0) : -1);
+    std::fflush(f);
+  }
   Standard_Boolean new_part; 
   Standard_Real prevDeb=0.;
   Standard_Boolean SameDeb=Standard_False;
@@ -781,6 +810,13 @@ void ProjLib_CompProjectedCurve::Init()
   //Basic loop
   while(t <= LastU) 
   {
+    ++aProjOuter;
+    if (FILE* f = projLog()) if (projWorth(aProjOuter))
+    {
+      std::fprintf(f, "%.3f Init #%ld outer round %ld: t %.15g, Step %.6g, prevDeb %.15g, SameDeb %d, FromLastU %d, parts %d, split index %d of %d\n",
+                   projNow(), aProjId, aProjOuter, t, Step, prevDeb, SameDeb ? 1 : 0, FromLastU ? 1 : 0, myNbCurves, aSplitIdx, aSplits.Size());
+      std::fflush(f);
+    }
     // Search for the beginning of a new continuous part
     // to avoid infinite computation in some difficult cases.
     new_part = Standard_False;
@@ -788,6 +824,12 @@ void ProjLib_CompProjectedCurve::Init()
     while(t <= LastU && !new_part && !FromLastU && !SameDeb)
     {
       prevDeb=t;
+      ++aProjSearch;
+      if (FILE* f = projLog()) if (projWorth(aProjSearch))
+      {
+        std::fprintf(f, "%.3f Init #%ld search round %ld: t %.15g, Step %.6g\n", projNow(), aProjId, aProjSearch, t, Step);
+        std::fflush(f);
+      }
       if (t == LastU) FromLastU=Standard_True;
       Standard_Boolean initpoint=Standard_False;
       Standard_Real U = 0., V = 0.;
@@ -958,6 +1000,18 @@ void ProjLib_CompProjectedCurve::Init()
 
       aPrjPS.Perform(t, U0, V0, aTol,
                      aLowBorder, aUppBorder, FuncTol, Standard_True);
+      ++aProjWalk;
+      if (!aPrjPS.IsDone()) ++aProjWalkFailed;
+      if (FILE* f = projLog()) if (projWorth(aProjWalk))
+      {
+        std::fprintf(f, "%.3f Init #%ld walk round %ld: t %.15g, Step %.6g (prev %.6g), from Triple t %.15g u %.15g v %.15g, start u %.15g v %.15g: %s%s, points %d\n",
+                     projNow(), aProjId, aProjWalk, t, Step, prevStep, Triple.X(), Triple.Y(), Triple.Z(), U0, V0,
+                     aPrjPS.IsDone() ? "done" : "not done", aPrjPS.IsDone() ? "" : (Step <= GlobalMinStep ? " (at GlobalMinStep: exact bound, back to the search)" : " (step halved)"),
+                     mySequence->Value(myNbCurves)->Length());
+        if (aPrjPS.IsDone())
+          std::fprintf(f, "%.3f Init #%ld walk round %ld: solution u %.15g v %.15g\n", projNow(), aProjId, aProjWalk, aPrjPS.Solution().X(), aPrjPS.Solution().Y());
+        std::fflush(f);
+      }
       if(!aPrjPS.IsDone()) 
       {
         if (Step <= GlobalMinStep)
@@ -1086,6 +1140,12 @@ void ProjLib_CompProjectedCurve::Init()
     }
   }
 
+  if (FILE* f = projLog())
+  {
+    std::fprintf(f, "%.3f Init #%ld loops end: %ld outer, %ld search, %ld walk round(s) (%ld not done), %d part(s), %.3f s\n",
+                 projNow(), aProjId, aProjOuter, aProjSearch, aProjWalk, aProjWalkFailed, myNbCurves, projNow() - aProjStart);
+    std::fflush(f);
+  }
   // Sequence post-proceeding.
   Standard_Integer j;
 
