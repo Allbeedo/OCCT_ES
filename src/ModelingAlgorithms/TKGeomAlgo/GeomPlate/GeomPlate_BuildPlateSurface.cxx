@@ -257,6 +257,30 @@ static void TrierTab(occ::handle<NCollection_HArray1<int>>& Tab)
 //---------------------------------------------------------
 // Function : ProjectCurve
 //---------------------------------------------------------
+// EngineeringStudio DEBUG (native/occt-patches/0022): with ES_DBG_PROJ=<file>, each call logs its
+// curve when it starts and the parts when the projection (ProjLib_CompProjectedCurve::Init, logged
+// there) is made. Nothing it logs changes what is computed.
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+
+namespace
+{
+FILE* esProjLog()
+{
+  static FILE* const f = [] {
+    const char* p = std::getenv("ES_DBG_PROJ");
+    return p != nullptr && *p != 0 ? std::fopen(p, "a") : nullptr;
+  }();
+  return f;
+}
+
+double esProjNow()
+{
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace
+
 occ::handle<Geom2d_Curve> GeomPlate_BuildPlateSurface::ProjectCurve(
   const occ::handle<Adaptor3d_Curve>& Curv)
 {
@@ -265,8 +289,36 @@ occ::handle<Geom2d_Curve> GeomPlate_BuildPlateSurface::ProjectCurve(
   occ::handle<GeomAdaptor_Surface> hsur = new GeomAdaptor_Surface(mySurfInit);
   gp_Pnt2d                         P2d;
 
+  static long  aProjectCalls = 0;
+  const long   aProjectCall  = ++aProjectCalls;
+  const double aProjectStart = esProjNow();
+  if (FILE* f = esProjLog())
+  {
+    std::fprintf(f,
+                 "%.3f ProjectCurve #%ld starts: curve type %d [%.15g, %.15g], initial surface "
+                 "type %d, tol3d %.3g (projection tolerance %.3g)\n",
+                 esProjNow(),
+                 aProjectCall,
+                 (int)Curv->GetType(),
+                 Curv->FirstParameter(),
+                 Curv->LastParameter(),
+                 (int)hsur->GetType(),
+                 myTol3d,
+                 myTol3d / 10);
+    std::fflush(f);
+  }
   occ::handle<ProjLib_HCompProjectedCurve> HProjector =
     new ProjLib_HCompProjectedCurve(hsur, Curv, myTol3d / 10, myTol3d / 10);
+  if (FILE* f = esProjLog())
+  {
+    std::fprintf(f,
+                 "%.3f ProjectCurve #%ld: the projection made, %d part(s), %.3f s\n",
+                 esProjNow(),
+                 aProjectCall,
+                 HProjector->NbCurves(),
+                 esProjNow() - aProjectStart);
+    std::fflush(f);
+  }
 
   if (HProjector->NbCurves() == 0)
   {
