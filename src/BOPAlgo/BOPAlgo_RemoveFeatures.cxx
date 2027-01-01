@@ -1,3 +1,7 @@
+#include <BRepTools.hxx>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 // Created by: Eugeny MALTCHIKOV
 // Copyright (c) 2018 OPEN CASCADE SAS
 //
@@ -13,6 +17,13 @@
 // commercial license or contractual agreement.
 
 #include <BOPAlgo_RemoveFeatures.hxx>
+#include <Precision.hxx>
+#include <BRep_Tool.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <ElSLib.hxx>
+#include <gp_Pln.hxx>
+#include <vector>
 
 #include <BOPAlgo_Alerts.hxx>
 #include <BOPAlgo_BOP.hxx>
@@ -338,6 +349,11 @@ void BOPAlgo_RemoveFeatures::PrepareFeatures(const Message_ProgressRange& theRan
 // purpose: Auxiliary class for creation of the faces for filling the gap
 //          created by removal of the single feature
 //=======================================================================
+static double esDbgNow() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+static void esDbgDump(const char* what, const TopoDS_Shape& s)
+{
+  if (const char* dir = getenv("ES_DBG_DEFEATURE")) BRepTools::Write(s, (std::string(dir) + "/" + what + ".brep").c_str());
+}
 class FillGap
 {
 public: //! @name Constructors
@@ -345,6 +361,7 @@ public: //! @name Constructors
   //! Empty constructor
   FillGap() :
     myRunParallel(Standard_False),
+    myFuzzyValue(Precision::Confusion()),
     myHasAdjacentFaces(Standard_False)
   {}
 
@@ -370,6 +387,9 @@ public: //! @name Setters/Getters
 
   //! Defines the parallel processing mode
   void SetRunParallel(const Standard_Boolean bRunParallel) { myRunParallel = bRunParallel; }
+
+  //! Sets the additional tolerance of the intersections the gap is filled with (the removal's own fuzzy value)
+  void SetFuzzyValue(const Standard_Real theFuzz) { myFuzzyValue = theFuzz; }
 
   //! Gets the History object
   const Handle(BRepTools_History)& History()
@@ -397,6 +417,7 @@ public: //! @name Perform the operation
       myHistory = new BRepTools_History();
 
       // Find the faces adjacent to the faces of the feature
+      const double aT0 = esDbgNow();
       TopTools_IndexedMapOfShape aMFAdjacent;
       FindAdjacentFaces(aMFAdjacent, aPS.Next());
       if (!aPS.More())
@@ -416,8 +437,32 @@ public: //! @name Perform the operation
         return;
       }
 
+      const double aT1 = esDbgNow();
+      if (getenv("ES_DBG_DEFEATURE"))
+      {
+        TopoDS_Compound aC; BRep_Builder aB; aB.MakeCompound(aC);
+        TopTools_MapOfShape aSeen;
+        for (Standard_Integer i = 1; i <= aFaceExtFaceMap.Extent(); ++i) if (aSeen.Add(aFaceExtFaceMap(i))) aB.Add(aC, aFaceExtFaceMap(i));
+        esDbgDump("1-extended", aC);
+      }
       // Trim the extended faces
       TrimExtendedFaces(aFaceExtFaceMap, aPS.Next());
+      if (getenv("ES_DBG_DEFEATURE"))
+      {
+        TopoDS_Compound aC; BRep_Builder aB; aB.MakeCompound(aC);
+        for (TopTools_IndexedDataMapOfShapeListOfShape::Iterator it(myFaces); it.More(); it.Next())
+        {
+          TopoDS_Compound aOne; aB.MakeCompound(aOne);
+          for (TopTools_ListIteratorOfListOfShape itF(it.Value()); itF.More(); itF.Next()) aB.Add(aOne, itF.Value());
+          aB.Add(aC, aOne);
+        }
+        esDbgDump("2-trimmed", aC);
+        Standard_Integer aMaxPieces = 0;
+        for (TopTools_IndexedDataMapOfShapeListOfShape::Iterator it(myFaces); it.More(); it.Next())
+          aMaxPieces = Max(aMaxPieces, it.Value().Extent());
+        std::fprintf(stderr, "[defeature] %d neighbours: found+extended %.2f s, intersected+trimmed %.2f s, %d trimmed, most pieces %d\n",
+                     aMFAdjacent.Extent(), aT1 - aT0, esDbgNow() - aT1, myFaces.Extent(), aMaxPieces);
+      }
     }
     catch (Standard_Failure const&)
     {
@@ -544,8 +589,81 @@ private: //! @name Private methods performing the operation
                           Standard_True, Standard_True,
                           aFExt);
       theFaceExtFaceMap.Add(aF, aFExt);
-      myHistory->AddModified(aF, aFExt);
     }
+
+    // Faces lying on one plane, with the same side out, are extended into one face: extended one by one they are copies
+    // of one plane, and every pair of such copies on two planes gave the same section line again (ten rib tops on one
+    // plane against ten on another made each line a hundred times, and the vertices of those lines a cluster too large
+    // to intersect). Each original still trims its own part out of the shared face (TrimFace).
+    const Standard_Real anAngTol = Precision::Angular();
+    std::vector<Standard_Integer> aGroupOf (aNbFA + 1, 0);
+    for (Standard_Integer i = 1; i <= aNbFA; ++i)
+    {
+      if (aGroupOf[i] != 0)
+        continue;
+      aGroupOf[i] = i;
+      const TopoDS_Face& aFi = TopoDS::Face(theFaceExtFaceMap(i));
+      BRepAdaptor_Surface aSi(aFi, Standard_False);
+      if (aSi.GetType() != GeomAbs_Plane)
+        continue;
+      const gp_Pln aPi = aSi.Plane();
+      gp_Dir aNi = aPi.Axis().Direction();
+      if (aFi.Orientation() == TopAbs_REVERSED)
+        aNi.Reverse();
+      const Standard_Real aTolI = BRep_Tool::Tolerance(TopoDS::Face(theMFAdjacent(i)));
+
+      TopTools_ListOfShape aGroup;
+      for (Standard_Integer j = i + 1; j <= aNbFA; ++j)
+      {
+        if (aGroupOf[j] != 0)
+          continue;
+        const TopoDS_Face& aFj = TopoDS::Face(theFaceExtFaceMap(j));
+        BRepAdaptor_Surface aSj(aFj, Standard_False);
+        if (aSj.GetType() != GeomAbs_Plane)
+          continue;
+        const gp_Pln aPj = aSj.Plane();
+        gp_Dir aNj = aPj.Axis().Direction();
+        if (aFj.Orientation() == TopAbs_REVERSED)
+          aNj.Reverse();
+        const Standard_Real aTol = aTolI + BRep_Tool::Tolerance(TopoDS::Face(theMFAdjacent(j))) + myFuzzyValue;
+        if (aNi.Angle(aNj) > anAngTol || aPi.Distance(aPj.Location()) > aTol)
+          continue;
+        aGroupOf[j] = i;
+        aGroup.Append(aFj);
+      }
+      if (aGroup.IsEmpty())
+        continue;
+
+      // One face of the plane covering every member's extension, oriented as the first member.
+      aGroup.Prepend(aFi);
+      Standard_Real aUMin = RealLast(), aUMax = RealFirst(), aVMin = RealLast(), aVMax = RealFirst();
+      for (TopTools_ListIteratorOfListOfShape it(aGroup); it.More(); it.Next())
+      {
+        Bnd_Box aBox;
+        BRepBndLib::Add(it.Value(), aBox);
+        Standard_Real aX[2], aY[2], aZ[2];
+        aBox.Get(aX[0], aY[0], aZ[0], aX[1], aY[1], aZ[1]);
+        for (Standard_Integer k = 0; k < 8; ++k)
+        {
+          Standard_Real aU, aV;
+          ElSLib::Parameters(aPi, gp_Pnt(aX[k & 1], aY[(k >> 1) & 1], aZ[(k >> 2) & 1]), aU, aV);
+          aUMin = Min(aUMin, aU); aUMax = Max(aUMax, aU);
+          aVMin = Min(aVMin, aV); aVMax = Max(aVMax, aV);
+        }
+      }
+      BRepBuilderAPI_MakeFace aMF(aPi, aUMin, aUMax, aVMin, aVMax);
+      if (!aMF.IsDone())
+        continue;
+      TopoDS_Face aFShared = aMF.Face();
+      if (aFi.Orientation() == TopAbs_REVERSED)
+        aFShared.Reverse();
+      for (Standard_Integer j = i; j <= aNbFA; ++j)
+        if (aGroupOf[j] == i)
+          theFaceExtFaceMap.ChangeFromIndex(j) = aFShared;
+    }
+
+    for (Standard_Integer i = 1; i <= aNbFA; ++i)
+      myHistory->AddModified(theFaceExtFaceMap.FindKey(i), theFaceExtFaceMap(i));
   }
 
   //! Trims the extended adjacent faces by intersection with each other
@@ -557,10 +675,13 @@ private: //! @name Private methods performing the operation
     BOPAlgo_Builder aGFInter;
     // Add faces for intersection
     const Standard_Integer aNbF = theFaceExtFaceMap.Extent();
+    TopTools_MapOfShape anAdded;
     for (Standard_Integer i = 1; i <= aNbF; ++i)
-      aGFInter.AddArgument(theFaceExtFaceMap(i));
+      if (anAdded.Add(theFaceExtFaceMap(i)))
+        aGFInter.AddArgument(theFaceExtFaceMap(i));
 
     aGFInter.SetRunParallel(myRunParallel);
+    aGFInter.SetFuzzyValue(myFuzzyValue);
 
     // Intersection result
     TopoDS_Shape anIntResult;
@@ -657,6 +778,7 @@ private: //! @name Private methods performing the operation
     // Avoid faces intersection
     aGFTrim.SetGlue(BOPAlgo_GlueShift);
     aGFTrim.SetRunParallel(myRunParallel);
+    aGFTrim.SetFuzzyValue(myFuzzyValue);
     aGFTrim.SetNonDestructive(Standard_True);
 
     aGFTrim.Perform();
@@ -782,6 +904,7 @@ private: //! @name Fields
 
   // Inputs
   Standard_Boolean myRunParallel;                     //!< Defines the mode of processing of the single feature
+  Standard_Real myFuzzyValue;                         //!< Additional tolerance of the intersections, from the removal
   TopoDS_Shape myFeature;                             //!< Feature to remove
   TopTools_IndexedDataMapOfShapeListOfShape* myEFMap; //!< EF Connection map to find adjacent faces
   TopTools_IndexedDataMapOfShapeListOfShape* myFSMap; //!< FS Connection map to find solids participating in the feature removal
@@ -836,6 +959,7 @@ void BOPAlgo_RemoveFeatures::RemoveFeatures(const Message_ProgressRange& theRang
     aFG.SetEFConnectionMap(anEFMap);
     aFG.SetFSConnectionMap(anFSMap);
     aFG.SetRunParallel(myRunParallel);
+    aFG.SetFuzzyValue(myFuzzyValue);
   }
 
   const Standard_Integer aNbF = aVFG.Length();
@@ -960,6 +1084,7 @@ void BOPAlgo_RemoveFeatures::RemoveFeature
   // Tool for solids reconstruction
   BOPAlgo_MakerVolume aMV;
   aMV.SetRunParallel(myRunParallel);
+  aMV.SetFuzzyValue(myFuzzyValue);
   aMV.SetAvoidInternalShapes(Standard_True);
   aMV.SetIntersect(bFuseShapes);
   aMV.SetNonDestructive(Standard_True);
@@ -998,7 +1123,20 @@ void BOPAlgo_RemoveFeatures::RemoveFeature
   }
 
   // Build solids
+  const double aTMV = esDbgNow();
+  if (getenv("ES_DBG_DEFEATURE"))
+  {
+    TopoDS_Compound aC; BRep_Builder aB; aB.MakeCompound(aC);
+    for (TopTools_ListIteratorOfListOfShape it(aMV.Arguments()); it.More(); it.Next()) aB.Add(aC, it.Value());
+    esDbgDump("3-volume-input", aC);
+  }
   aMV.Perform(aPS.Next(90));
+  if (getenv("ES_DBG_DEFEATURE"))
+  {
+    esDbgDump("4-volume-result", aMV.Shape());
+    Standard_Integer aNbSol = 0; for (TopExp_Explorer e(aMV.Shape(), TopAbs_SOLID); e.More(); e.Next()) ++aNbSol;
+    std::fprintf(stderr, "[defeature] MakerVolume %.2f s, %d solids\n", esDbgNow() - aTMV, aNbSol);
+  }
   if (aMV.HasErrors())
   {
     // Add warning for the feature
