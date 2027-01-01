@@ -391,6 +391,27 @@ void HLRBRep_Hider::Hide(
         }
       }
 
+      // Crossings of a simple hiding face only at the edge's own ends do not split the edge. For a
+      // simple face the edge's start is taken as outside and its hidden parts are built from the
+      // crossings alone, so an end crossing read as entering (a nearly tangent crossing just before
+      // it missed) left an edge lying inside the face visible. Such an edge is classified whole, as
+      // when nothing crosses.
+      bool onlyAtEnds =
+        !ILHidden.IsEmpty() && ILOn.IsEmpty() && !hasOut && myDS->SimpleHidingFace();
+      for (NCollection_List<HLRAlgo_Interference>::Iterator itEnds(ILHidden);
+           onlyAtEnds && itEnds.More();
+           itEnds.Next())
+      {
+        if (itEnds.Value().Intersection().Orientation() == TopAbs_INTERNAL)
+        {
+          onlyAtEnds = false;
+        }
+      }
+      if (onlyAtEnds)
+      {
+        ILHidden.Clear();
+      }
+
       if (ILHidden.IsEmpty() && ILOn.IsEmpty() && !hasOut)
       {
         HLRBRep_EdgeData& ed = myEData(E);
