@@ -1194,9 +1194,13 @@ bool ChFi3d_Builder::StartSol(
   const TopOpeBRepDS_DataStructure& DStr = myDS->ChangeDS();
   TopoDS_Face                       Fref = !HSref.IsNull() ? HSref->Face() : TopoDS_Face();
   TopoDS_Face                       F    = TopoDS::Face(DStr.Shape(SD->Index(ons)));
+  // The section the walk goes on from must lie on a face: a null one (a rounding carried onto the
+  // edge beside a sliver face) was read through below by BRep_Tool::Surface, an access violation
+  // that ended the process. The walk cannot go on from there.
   if (F.IsNull())
   {
-    return false;
+    throw Standard_Failure(
+      "StartSol : chain is not possible, the previous section has no support face");
   }
 
   const ChFiDS_CommonPoint& aCommonPoint = SD->Vertex(isfirst, ons);
@@ -1468,6 +1472,13 @@ bool ChFi3d_Builder::StartSol(
             break;
           }
         }
+        if (newedge.IsNull())
+        {
+          // as below for an obstacle: the next face does not hold the arc, and its pcurve would be
+          // read through
+          throw Standard_Failure(
+            "StartSol : chain is not possible, the next face does not hold the arc");
+        }
         //  In cas of Tangent output, the current face becomes the support face
         if (isTangentToArc(aCommonPoint, 0.1))
         {
@@ -1481,11 +1492,6 @@ bool ChFi3d_Builder::StartSol(
           PBis  = aPCurve->Value(aCommonPoint.ParameterOnArc());
         }
 
-        if (newedge.IsNull())
-        {
-          prepareDefaultReturn();
-          return false;
-        }
         aPCurve = getCurveOnSurface(newedge, Fv);
       }
       else
@@ -1540,26 +1546,25 @@ bool ChFi3d_Builder::StartSol(
           }
         }
 
-        if (!newedge.IsNull())
+        if (newedge.IsNull())
         {
-          HC->Initialize(newedge, Fv);
-          pons = HC->Value(W);
-          HCref->Initialize(anArcEdge, F);
-          if (aCommonPoint.IsVertex())
-          {
-            RecP = true;
-          }
-          else
-          {
-            RecRst = true;
-          }
-          return true;
+          // the obstacle face does not hold the arc the section stops on: read through below, an
+          // access violation that ended the process
+          throw Standard_Failure(
+            "StartSol : chain is not possible, the obstacle face does not hold the arc");
+        }
+        HC->Initialize(newedge, Fv);
+        pons = HC->Value(W);
+        HCref->Initialize(anArcEdge, F);
+        if (aCommonPoint.IsVertex())
+        {
+          RecP = true;
         }
         else
         {
-          Spine->SetErrorStatus(ChFiDS_StartsolFailure);
-          throw Standard_Failure("StartSol: no matching obstacle edge");
+          RecRst = true;
         }
+        return true;
       }
       else
       {
