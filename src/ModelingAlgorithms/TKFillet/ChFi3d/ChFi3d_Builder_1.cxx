@@ -72,6 +72,15 @@
 #include <BRepLib_MakeEdge.hxx>
 #include <BRep_Tool.hxx>
 
+// EngineeringStudio 0040
+#include <BRepClass3d_ReadingRules.hxx>
+#include <Standard_Failure.hxx>
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
 namespace
 {
 //==================================================================================================
@@ -86,6 +95,31 @@ bool isRegularEdge(const TopoDS_Edge& theEdge,
 }
 
 } // namespace
+
+// EngineeringStudio 0040: the log of the corner walks, beside patch 0039's in ES_DBG_SOLID=<file>;
+// also called by ChFi3d_Builder_CnCrn.cxx.
+void ChFi3d_LogCornerWalk(const char* theFormat, ...)
+{
+  static std::FILE* const f = [] {
+    const char* n = std::getenv("ES_DBG_SOLID");
+    return n != nullptr && *n != 0 ? std::fopen(n, "a") : (std::FILE*)nullptr;
+  }();
+  if (f == nullptr)
+  {
+    return;
+  }
+  char    aText[512];
+  va_list anArgs;
+  va_start(anArgs, theFormat);
+  std::vsnprintf(aText, sizeof aText, theFormat, anArgs);
+  va_end(anArgs);
+  std::fprintf(
+    f,
+    "%.3f %s\n",
+    std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(),
+    aText);
+  std::fflush(f);
+}
 
 static void ReorderFaces(TopoDS_Face&         theF1,
                          TopoDS_Face&         theF2,
@@ -109,8 +143,64 @@ static void ReorderFaces(TopoDS_Face&         theF1,
   TopoDS_Edge CurEdge;
   TopoDS_Face PrevFace = theFirstFace;
   TopoDS_Face CurFace;
+  // EngineeringStudio 0040 (the owner, 2026-12-30: "this should work on some simple condition"),
+  // only for a drawing reading: the walk stands on an edge and a face, and where it goes next
+  // depends on these two alone. CONDITION: it never stood on this edge with this face before. WHY
+  // THIS ENDS: a corner has a number of edges and faces and no more pairs of them than that; once a
+  // pair comes back the walk would repeat for ever, so neither face looked for is at this corner,
+  // and the edge is refused. Until a pair comes back nothing is changed: every walk that ends
+  // without the condition ends the same with it. No time and no fixed count is asked. Before: no
+  // end at all.
+  const bool   byRule40  = BRepClass3d_ReadingRules::Way(5) != BRepClass3d_ReadingRules::Off;
+  const gp_Pnt aCorner40 = byRule40 ? BRep_Tool::Pnt(theCommonVertex) : gp_Pnt();
+  std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>> aStood40;
+  const auto                                         logFound40 = [&](const char* theWhich) {
+    if (byRule40)
+    {
+      ChFi3d_LogCornerWalk(
+        "C5 walk round the corner (%.6g, %.6g, %.6g): CONDITION, an edge and a face it did not "
+                                                "stand on before: YES at each of %d step(s); the %s face found",
+        aCorner40.X(),
+        aCorner40.Y(),
+        aCorner40.Z(),
+        (int)aStood40.size(),
+        theWhich);
+    }
+  };
   for (;;)
   {
+    if (byRule40)
+    {
+      for (const std::pair<TopoDS_Shape, TopoDS_Shape>& aPair : aStood40)
+      {
+        if (!aPair.second.IsSame(PrevFace))
+        {
+          continue;
+        }
+        if (!aPair.first.IsSame(PrevEdge))
+        {
+          // a seam or an open border: the walk comes back to the face with another edge and goes on
+          // from there another way
+          ChFi3d_LogCornerWalk("C5 walk round the corner (%.6g, %.6g, %.6g): a face met before, "
+                               "with another edge - the walk goes on (step %d)",
+                               aCorner40.X(),
+                               aCorner40.Y(),
+                               aCorner40.Z(),
+                               (int)aStood40.size() + 1);
+          continue;
+        }
+        ChFi3d_LogCornerWalk("C5 walk round the corner (%.6g, %.6g, %.6g): CONDITION, an edge and "
+                             "a face it did not stand on before: NO after %d step(s) - neither "
+                             "face looked for is there; the edge is refused",
+                             aCorner40.X(),
+                             aCorner40.Y(),
+                             aCorner40.Z(),
+                             (int)aStood40.size());
+        throw Standard_Failure("ChFi3d_Builder : a walk round a corner came back without meeting "
+                               "the faces of the next edge");
+      }
+      aStood40.push_back(std::make_pair(TopoDS_Shape(PrevEdge), TopoDS_Shape(PrevFace)));
+    }
     NCollection_IndexedDataMap<TopoDS_Shape,
                                NCollection_List<TopoDS_Shape>,
                                TopTools_ShapeMapHasher>
@@ -129,10 +219,12 @@ static void ReorderFaces(TopoDS_Face&         theF1,
                                                              : TopoDS::Face(Flist.First());
       if (CurFace.IsSame(theF1))
       {
+        logFound40("first");
         return;
       }
       else if (CurFace.IsSame(theF2))
       {
+        logFound40("second");
         std::swap(theF1, theF2);
         return;
       }
