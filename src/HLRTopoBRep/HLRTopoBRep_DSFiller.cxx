@@ -54,6 +54,43 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
+#include <gp_Vec.hxx>
+
+//=======================================================================
+//function : followsWalkedPoints
+//purpose  : whether a curve fitted to the points walked along a contour stays
+//           by them: every one of twenty samples per walked point within the
+//           larger of ten times the fit's tolerance and a quarter of the
+//           longest step between walked points from the polyline through them.
+//=======================================================================
+static Standard_Boolean followsWalkedPoints (const Handle(Geom_Curve)& C,
+                                             const Standard_Real first,
+                                             const Standard_Real last,
+                                             const TColgp_Array1OfPnt& Points,
+                                             const Standard_Real tol3d)
+{
+  const Standard_Integer nbp = Points.Length();
+  if (C.IsNull() || nbp < 2) return Standard_True;
+  Standard_Real step = 0.;
+  for (Standard_Integer i = Points.Lower(); i < Points.Upper(); i++)
+    step = Max (step, Points(i).Distance (Points(i + 1)));
+  const Standard_Real allowed = Max (10. * tol3d, 0.25 * step);
+  const Standard_Integer nbs = 20 * nbp;
+  for (Standard_Integer k = 0; k <= nbs; k++) {
+    const gp_Pnt P = C->Value (first + (last - first) * k / nbs);
+    Standard_Real nearest = RealLast();
+    for (Standard_Integer i = Points.Lower(); i < Points.Upper() && nearest > allowed; i++) {
+      const gp_Pnt& A = Points(i);
+      const gp_Vec AB (A, Points(i + 1));
+      const Standard_Real len2 = AB.SquareMagnitude();
+      Standard_Real t = len2 > 0. ? gp_Vec (A, P).Dot (AB) / len2 : 0.;
+      if (t < 0.) t = 0.; else if (t > 1.) t = 1.;
+      nearest = Min (nearest, P.Distance (A.Translated (t * AB)));
+    }
+    if (nearest > allowed) return Standard_False;
+  }
+  return Standard_True;
+}
 
 //=======================================================================
 //function : Insert
@@ -404,6 +441,15 @@ void  HLRTopoBRep_DSFiller::InsertFace (const Standard_Integer /*FI*/,
                     C2d = new Geom2d_BSplineCurve(poles2d,AppVal2.Knots(),AppVal2.Multiplicities(),AppVal2.Degree());
                     first = C2d->FirstParameter();
                     last  = C2d->LastParameter();
+                    // The fit is kept only where it stays by the points walked on the surface: between them it may swing far off
+                    // (a silhouette on a smooth face near where it turns along the view, its last span's poles tens of millimetres out),
+                    // and hidden-line removal then draws the swing. Otherwise the walked points themselves, as when the fit fails.
+                    if (!followsWalkedPoints (C, first, last, Points, TOL3d)) {
+                      C = AppC;
+                      C2d = AppC2d;
+                      first = 1;
+                      last = nbp;
+                    }
                   }
                 }
               }
