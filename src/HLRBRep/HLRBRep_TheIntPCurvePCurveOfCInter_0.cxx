@@ -61,5 +61,22 @@ namespace
 extern "C" Standard_EXPORT void HLRBRep_SetSearchPrecision (double thePrecision) { srPrecision = thePrecision; if (thePrecision > 0) srEnough = 0; }
 extern "C" Standard_EXPORT long HLRBRep_NbPreciseEnough() { return srEnough; }
 
+// 0043: with the flag set on this thread, and only beside 0030's precision: precise enough for two lines that run beside each other is the gap between them when
+// that is smaller than the precision. ES_DBG_HLR_GAPS=<file> says every stretch it was asked for (debug only).
+#include <cstdio>
+#include <cstdlib>
+namespace
+{
+  thread_local bool sgOn = false;
+  thread_local long sgAsked = 0, sgDeeper = 0;
+  FILE* sgFile()
+  {
+    static FILE* f = [] { const char* p = std::getenv ("ES_DBG_HLR_GAPS"); return p != nullptr && *p != 0 ? std::fopen (p, "a") : (FILE* )nullptr; }();
+    return f;
+  }
+}
+extern "C" Standard_EXPORT void HLRBRep_SetSearchGap (int theIsOn) { sgOn = theIsOn != 0; if (sgOn) sgAsked = sgDeeper = 0; if (!sgOn && sgFile() != nullptr) std::fflush (sgFile()); }
+extern "C" Standard_EXPORT long HLRBRep_NbGapsAsked (int theDeeperOnly) { return theDeeperOnly ? sgDeeper : sgAsked; }
+
 #include <IntCurve_IntPolyPolyGen.gxx>
 

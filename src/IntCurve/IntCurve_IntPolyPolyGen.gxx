@@ -1160,6 +1160,26 @@ Standard_Boolean IntCurve_IntPolyPolyGen::findIntersect(
     Standard_Real aNeeded = TolConf;
 #ifdef INTCURVE_STOP_SAME_ZONE
     aNeeded = Max (TolConf, srPrecision);
+    // 0043: the two lines may run beside each other, closer together than that precision, and still be two lines. Polygons as coarse as the precision take them for
+    // one and guess where one leaves the other (f58a3492: 0.011 mm apart, a line hidden all along came out visible for 3 mm). So: min(precision, the gap between
+    // these two lines, in the middle of the stretch). No gap (within OCCT's own tolerance): they lie on each other, there is nothing to tell apart, the precision is enough.
+    // It cannot go on for ever: the levels end at NBITER_MAX_POLYGON as before, and a level more is asked only while the polygons are coarser than the gap.
+    if (sgOn && srPrecision > 0 && NbIter < NBITER_MAX_POLYGON && !isSzStop
+        && thePoly1.DeflectionOverEstimation() <= aNeeded && thePoly2.DeflectionOverEstimation() <= aNeeded)
+    {
+      gp_Pnt2d aMid, aNear;
+      TheCurveTool::D0 (C1, 0.5 * (ParamInfOnCurve1 + ParamSupOnCurve1), aMid);
+      TheCurveTool::D0 (C2, TheProjPCur::FindParameter (C2, aMid, ParamInfOnCurve2, ParamSupOnCurve2, TheCurveTool::EpsX (C2)), aNear);
+      const Standard_Real aGap = aMid.Distance (aNear);
+      const Standard_Boolean isApart = aGap > TolConf;
+      if (isApart) aNeeded = Max (TolConf, Min (srPrecision, aGap));
+      const Standard_Boolean isDeeper = thePoly1.DeflectionOverEstimation() > aNeeded || thePoly2.DeflectionOverEstimation() > aNeeded;
+      ++sgAsked; if (isDeeper) ++sgDeeper;
+      if (FILE* f = sgFile())
+        std::fprintf (f, "0043: level %d, stretch (%.4f,%.4f) %.6g..%.6g of %.6g..%.6g: 1 the two lines lie apart: %s, gap %.7f mm in its middle; 2 needed: min(precision %g, gap) = %.7f; 3 the polygons coarser than that: %s, %.7f and %.7f -> %s\n",
+          (int )NbIter, aMid.X(), aMid.Y(), ParamInfOnCurve1, ParamSupOnCurve1, DomainOnCurve1.FirstParameter(), DomainOnCurve1.LastParameter(), isApart ? "YES" : "NO", aGap, srPrecision, aNeeded,
+          isDeeper ? "YES" : "NO", thePoly1.DeflectionOverEstimation(), thePoly2.DeflectionOverEstimation(), isDeeper ? "searched a level deeper" : "precise enough");
+    }
     if (srPrecision > 0 && NbIter < NBITER_MAX_POLYGON && !isSzStop
         && (thePoly1.DeflectionOverEstimation() > TolConf || thePoly2.DeflectionOverEstimation() > TolConf)
         && thePoly1.DeflectionOverEstimation() <= aNeeded && thePoly2.DeflectionOverEstimation() <= aNeeded)
