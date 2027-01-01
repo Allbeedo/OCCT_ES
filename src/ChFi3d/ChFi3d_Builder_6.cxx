@@ -635,8 +635,8 @@ Standard_Boolean ChFi3d_Builder::StoreData(Handle(ChFiDS_SurfData)& Data,
 					   const Standard_Boolean Reversed)
 {
   // Small control tools.
-  static Handle(GeomAdaptor_Curve) checkcurve;
-  if(checkcurve.IsNull()) checkcurve = new GeomAdaptor_Curve();
+  // EngineeringStudio 0033: one for every call (was static: one for the process, shared by every thread rounding or bevelling at the same moment)
+  Handle(GeomAdaptor_Curve) checkcurve = new GeomAdaptor_Curve();
   GeomAdaptor_Curve& chc = *checkcurve;
   Standard_Real tolget3d, tolget2d, tolaux, tolC1,  tolcheck;
   Standard_Real  tolC2 = 0.;
