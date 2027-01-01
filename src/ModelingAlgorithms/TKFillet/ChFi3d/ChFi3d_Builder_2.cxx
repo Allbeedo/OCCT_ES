@@ -1167,6 +1167,20 @@ static void ChFi3d_BuildPlane(TopOpeBRepDS_DataStructure&         DStr,
   throw Standard_Failure("ChFi3d_BuildPlane : echec .");
 }
 
+//=================================================================================================
+
+// EngineeringStudio 0042: the face a surface data touches on one side is about to be used as a
+// support. Where the fillet touches an edge there, it has none (its index is 0): the chain ends as
+// StartSol's other impossible ones do.
+static void CheckFace(const TopoDS_Face& F, const occ::handle<ChFiDS_Spine>& Spine)
+{
+  if (F.IsNull())
+  {
+    Spine->SetErrorStatus(ChFiDS_StartsolFailure);
+    throw Standard_Failure("StartSol : chain is not possible, no support face");
+  }
+}
+
 //=======================================================================
 // function : StartSol
 // purpose  : If the commonpoint is not OnArc the input face
@@ -1213,10 +1227,6 @@ bool ChFi3d_Builder::StartSol(
   const TopOpeBRepDS_DataStructure& DStr = myDS->ChangeDS();
   TopoDS_Face                       Fref = !HSref.IsNull() ? HSref->Face() : TopoDS_Face();
   TopoDS_Face                       F    = TopoDS::Face(DStr.Shape(SD->Index(ons)));
-  if (F.IsNull())
-  {
-    return false;
-  }
 
   const ChFiDS_CommonPoint& aCommonPoint = SD->Vertex(isfirst, ons);
   HSBis.Nullify();
@@ -1237,6 +1247,7 @@ bool ChFi3d_Builder::StartSol(
       if (isExtend && !aCommonPoint.Point().IsEqual(CPbis.Point(), 0))
       {
         //  the state is preserved and False is returned (extension by the expected plane).
+        CheckFace(F, Spine);
         aPCurve = SD->Interference(ons).PCurveOnFace();
         if (aPCurve.IsNull())
         {
@@ -1418,6 +1429,7 @@ bool ChFi3d_Builder::StartSol(
     // Lambda to avoid code duplication.
     // Attempts to set HS, W, aPCurve and pons to default return values.
     auto prepareDefaultReturn = [&]() -> bool {
+      CheckFace(F, Spine);
       aPCurve = getCurveOnSurface(anArcEdge, F);
       if (aPCurve.IsNull())
       {
@@ -1490,6 +1502,7 @@ bool ChFi3d_Builder::StartSol(
         //  In cas of Tangent output, the current face becomes the support face
         if (isTangentToArc(aCommonPoint, 0.1))
         {
+          CheckFace(F, Spine);
           aPCurve = getCurveOnSurface(aCommonPoint.Arc(), F);
           if (aPCurve.IsNull())
           {
@@ -1544,6 +1557,7 @@ bool ChFi3d_Builder::StartSol(
           return false;
         }
         HS->Initialize(Fv);
+        CheckFace(F, Spine);
         HSref->Initialize(F);
         W  = aCommonPoint.ParameterOnArc();
         HC = new BRepAdaptor_Curve2d();
@@ -1595,6 +1609,7 @@ bool ChFi3d_Builder::StartSol(
   }
   else
   {
+    CheckFace(F, Spine);
     HS->Initialize(F);
     const ChFiDS_FaceInterference& FI = SD->Interference(ons);
     if (FI.PCurveOnFace().IsNull())
