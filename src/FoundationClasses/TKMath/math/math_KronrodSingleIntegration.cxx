@@ -28,6 +28,46 @@
 #include <math_Vector.hxx>
 #include <NCollection_Sequence.hxx>
 
+// EngineeringStudio DEBUG (native/occt-patches/0020): with ES_DBG_GK=<file>, the adaptive
+// Gauss–Kronrod loop below logs each round of an outermost integration (depth 1: the interval
+// split, the error reached against the tolerance, the value, the intervals so far, the inner
+// integrations made for it) and a summary line of every integration that ends, and every 10 000th
+// inner one — so whether it ends, and why it does not stop sooner, can be read. Off (one getenv per
+// process) without it. Nothing it logs changes what is computed.
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+
+namespace
+{
+FILE* gkLog()
+{
+  static FILE* const f = [] {
+    const char* p = std::getenv("ES_DBG_GK");
+    return p != nullptr && *p != 0 ? std::fopen(p, "a") : nullptr;
+  }();
+  return f;
+}
+
+thread_local int  gkDepth      = 0;
+thread_local long gkInnerCalls = 0, gkInnerIters = 0;
+std::atomic<long> gkCallNo{0};
+
+struct GkDepth
+{
+  GkDepth() { ++gkDepth; }
+
+  ~GkDepth() { --gkDepth; }
+};
+
+double gkNow()
+{
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace
+
 //==========================================================================
 // function : An empty constructor.
 //==========================================================================
@@ -160,11 +200,93 @@ void math_KronrodSingleIntegration::Perform(math_Function& theFunction,
 {
   double aMinVol  = Epsilon(1.);
   myNbIterReached = 0;
+  // EngineeringStudio DEBUG (0020): this integration's depth (1 = outermost), number, start; a
+  // summary when it ends, however it ends
+  GkDepth      aGkDepth;
+  FILE* const  aGkLog         = gkLog();
+  const int    aGkMyDepth     = gkDepth;
+  const long   aGkNo          = aGkLog != nullptr ? ++gkCallNo : 0;
+  const double aGkStart       = aGkLog != nullptr ? gkNow() : 0.;
+  const long   aGkInnerCalls0 = gkInnerCalls, aGkInnerIters0 = gkInnerIters;
+  int          aGkRounds = 0;
+  const char*  aGkWhy    = "the first rule's error within the tolerance";
+
+  struct GkSummary
+  {
+    FILE*                          f;
+    int                            depth;
+    long                           no;
+    double                         start;
+    long                           calls0, iters0;
+    const int&                     rounds;
+    const char*&                   why;
+    const double&                  lower;
+    const double&                  upper;
+    const double&                  tol;
+    const int&                     maxIter;
+    math_KronrodSingleIntegration& self;
+
+    ~GkSummary()
+    {
+      if (depth > 1)
+      {
+        ++gkInnerCalls;
+        gkInnerIters += self.NbIterReached();
+      }
+      if (f == nullptr)
+      {
+        return;
+      }
+      if (depth > 1 && gkInnerCalls % 10000 != 0 && self.NbIterReached() < maxIter)
+      {
+        return;
+      }
+      std::fprintf(f,
+                   "%.3f tid %zu GK #%ld depth %d ends: [%.9g, %.9g], %d round(s), %d iteration(s) "
+                   "of %d at most, relative error %.3g against %.3g, absolute %.3g, value %.12g, "
+                   "done %d; %s; %.3f s; inner integrations %ld, their iterations %ld%s\n",
+                   gkNow(),
+                   std::hash<std::thread::id>{}(std::this_thread::get_id()) % 100000,
+                   no,
+                   depth,
+                   lower,
+                   upper,
+                   rounds,
+                   self.NbIterReached(),
+                   maxIter,
+                   self.ErrorReached(),
+                   tol,
+                   self.AbsolutError(),
+                   self.Value(),
+                   self.IsDone() ? 1 : 0,
+                   why,
+                   gkNow() - start,
+                   gkInnerCalls - calls0,
+                   gkInnerIters - iters0,
+                   depth > 1
+                     ? " (an inner one: every 10 000th, and any that reached its iteration limit)"
+                     : "");
+      std::fflush(f);
+    }
+  } aGkSummary{aGkLog,
+               aGkMyDepth,
+               aGkNo,
+               aGkStart,
+               aGkInnerCalls0,
+               aGkInnerIters0,
+               aGkRounds,
+               aGkWhy,
+               theLower,
+               theUpper,
+               theTolerance,
+               theMaxNbIter,
+               *this};
 
   // Check prerequisites.
   if (theNbPnts < 3 || theTolerance <= 0.)
   {
     myIsDone = false;
+    aGkWhy   = "refused: fewer than 3 points or a tolerance not above 0";
     return;
   }
   // Get an odd value of number of initial points.
@@ -180,6 +302,7 @@ void math_KronrodSingleIntegration::Perform(math_Function& theFunction,
       || !math::OrderedGaussPointsAndWeights(aNGauss, aGaussP, aGaussW))
   {
     myIsDone = false;
+    aGkWhy   = "no Kronrod points and weights";
     return;
   }
 
@@ -215,8 +338,10 @@ void math_KronrodSingleIntegration::Perform(math_Function& theFunction,
   }
   if (myNbIterReached >= theMaxNbIter)
   {
+    aGkWhy = "the iteration limit after the first rule";
     return;
   }
+  aGkWhy = "the error within the tolerance";
 
   NCollection_Sequence<double> anIntervals;
   NCollection_Sequence<double> anErrors;
@@ -251,6 +376,9 @@ void math_KronrodSingleIntegration::Perform(math_Function& theFunction,
     double a = anIntervals(nint);
     double b = anIntervals(nint + 1);
     double c = 0.5 * (a + b);
+    ++aGkRounds;
+    const long   aGkRoundCalls0 = gkInnerCalls, aGkRoundIters0 = gkInnerIters;
+    const double aGkRoundStart = aGkLog != nullptr ? gkNow() : 0.;
 
     double v1, v2, e1, e2;
 
@@ -293,8 +421,40 @@ void math_KronrodSingleIntegration::Perform(math_Function& theFunction,
       myErrorReached = myAbsolutError;
     }
 
+    // EngineeringStudio DEBUG (0020): each round of an outermost integration
+    if (aGkLog != nullptr && aGkMyDepth == 1)
+    {
+      std::fprintf(
+        aGkLog,
+        "%.3f tid %zu GK #%ld depth 1 round %d: split [%.12g, %.12g] (width %.3g, its error %.3g) "
+        "at %.12g → errors %.3g + %.3g; relative error now %.3g against %.3g, absolute %.3g, value "
+        "%.12g; %d interval(s); stalls %d; %.3f s; inner integrations %ld, their iterations %ld\n",
+        gkNow(),
+        std::hash<std::thread::id>{}(std::this_thread::get_id()) % 100000,
+        aGkNo,
+        aGkRounds,
+        a,
+        b,
+        b - a,
+        maxerr,
+        c,
+        e1,
+        e2,
+        myErrorReached,
+        theTolerance,
+        myAbsolutError,
+        myValue,
+        nbints + 1,
+        count,
+        gkNow() - aGkRoundStart,
+        gkInnerCalls - aGkRoundCalls0,
+        gkInnerIters - aGkRoundIters0);
+      std::fflush(aGkLog);
+    }
+
     if (count > 50)
     {
+      aGkWhy = "stalled: more than 50 rounds that changed nothing";
       return;
     }
 
@@ -305,6 +465,10 @@ void math_KronrodSingleIntegration::Perform(math_Function& theFunction,
     anErrors.InsertAfter(nint, e2);
     aValues(nint) = v1;
     aValues.InsertAfter(nint, v2);
+  }
+  if (myErrorReached > theTolerance)
+  {
+    aGkWhy = "the iteration limit";
   }
 }
 
