@@ -641,7 +641,11 @@ static bool RelocatePCurvesToNewUorigin(
         break; // end of contour in 3d
       }
 
-      for (NCollection_List<TopoDS_Shape>::Iterator itl(Elist); itl.More(); itl.Next())
+      // Edges at the vertex, but none that goes on from this point of the surface: the contour ends
+      // here. The walk used to stand on the same edge and look again without end.
+      bool                                     isNextFound = false;
+      NCollection_List<TopoDS_Shape>::Iterator itl(Elist);
+      for (; itl.More(); itl.Next())
       {
         const TopoDS_Edge& anEdge = TopoDS::Edge(itl.Value());
         if (anEdge.IsSame(aCurrentEdge))
@@ -698,8 +702,11 @@ static bool RelocatePCurvesToNewUorigin(
         TopAbs_Orientation CurOr = TopAbs::Compose(anOrientation, aCurrentEdge.Orientation());
         CurParam = (CurOr == TopAbs_FORWARD) ? aPCurve->LastParameter() : aPCurve->FirstParameter();
         CurPoint = aPCurve->Value(CurParam);
+        isNextFound = true;
         break;
       }
+      if (!isNextFound)
+        break; // end of contour
     } // for (;;) (collect pcurves of a contour)
   } // for (;;) (walk by contours)
   return true;
