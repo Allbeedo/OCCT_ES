@@ -47,6 +47,28 @@
 #include <stdio.h>
 #endif
 
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <thread>
+
+// EngineeringStudio 0035 (the owner's condition): an outline is put into points ten times finer each round until the polygon's error is under the outline's
+// thickness, else until steps of 1e-7 - for an outline with nearly no area only the latter ends it, after thousands of points on every curve. With
+// BRepTopAdaptor_SetPrecision(mm), on the calling thread, it ends once the step is no more than that precision on this surface: what the caller cannot see
+// needs no finer points. 0 (the default): as before.
+static thread_local double fcPrecision = 0;
+extern "C" Standard_EXPORT void BRepTopAdaptor_SetPrecision (double theMm) { fcPrecision = theMm > 0 ? theMm : 0; }
+
+// EngineeringStudio 0035, log only: ES_DBG_FCLASS=<file> - every outline OCCT would put into finer points, each round as it begins and ends, and why it ended
+static std::FILE* fcLog()
+{
+  static std::FILE* f = [] { const char* p = std::getenv ("ES_DBG_FCLASS"); return p != nullptr && *p != 0 ? std::fopen (p, "a") : (std::FILE*)nullptr; }();
+  return f;
+}
+static double fcNow() { return std::chrono::duration<double> (std::chrono::system_clock::now().time_since_epoch()).count(); }
+static int fcTid() { return (int)(std::hash<std::thread::id>{} (std::this_thread::get_id()) % 100000); }
+
 
 #ifdef OCCT_DEBUG
 #define LBRCOMPT 0
@@ -328,8 +350,30 @@ BRepTopAdaptor_FClass2d::BRepTopAdaptor_FClass2d(const TopoDS_Face& aFace,const 
               Standard_Real anExpThick = Max(2. * Abs(square) / aPer, 1e-7);
               Standard_Real aDefl = Max(FlecheU, FlecheV);
               Standard_Real aDiscrDefl = Min(aDefl*0.1, anExpThick * 10.);
-              while (aDefl > anExpThick && aDiscrDefl > 1e-7)
+              // EngineeringStudio 0035: the finest step worth taking - OCCT's 1e-7, or the caller's precision on this surface where that is more
+              // (in the surface's own coordinates: mm on a plane, an angle round a cylinder - the smaller of the two directions, to be safe).
+              Standard_Real aLeastStep = 1e-7;
+              if (fcPrecision > 0)
+                aLeastStep = Max (Min (surf->UResolution (fcPrecision), surf->VResolution (fcPrecision)), aLeastStep);
+              std::FILE* const aLog35 = aDefl > anExpThick && aDiscrDefl > 1e-7 ? fcLog() : nullptr;
+              Standard_Integer aRound35 = 0;
+              const double aStart35 = aLog35 != nullptr ? fcNow() : 0;
+              double aRoundStart35 = aStart35;
+              if (aLog35 != nullptr)
               {
+                std::fprintf (aLog35, "%.3f tid %d face %p outline of %d edge(s): %d points, thickness %.6g, error %.6g, area %.6g, perimeter %.6g, step %.6g, least step %.6g (precision %g mm)%s%s\n",
+                  aStart35, fcTid(), (void*)Face.TShape().get(), (int)aNbE, (int)nbpnts, anExpThick, aDefl, Abs (square), aPer, aDiscrDefl, aLeastStep, fcPrecision,
+                  anExpThick < aLeastStep ? "; THINNER than the least step" : "", aDiscrDefl > aLeastStep ? "" : "; ends here: the step is no more than the least step");
+                std::fflush (aLog35);
+              }
+              while (aDefl > anExpThick && aDiscrDefl > aLeastStep)
+              {
+                if (aLog35 != nullptr)
+                {
+                  aRoundStart35 = fcNow();
+                  std::fprintf (aLog35, "%.3f tid %d   round %d at step %.6g begins\n", aRoundStart35, fcTid(), (int)++aRound35, aDiscrDefl);
+                  std::fflush (aLog35);
+                }
                 // Deflection of the polygon is too much for this ratio of area and perimeter,
                 // and this might lead to self-intersections.
                 // Discretize the wire more tightly to eliminate the error.
@@ -399,6 +443,13 @@ BRepTopAdaptor_FClass2d::BRepTopAdaptor_FClass2d(const TopoDS_Face& aFace,const 
                 anExpThick = Max(2. * Abs(square) / aPer, 1e-7);
                 aDefl = Max(FlecheU, FlecheV);
                 aDiscrDefl = Min(aDiscrDefl * 0.1, anExpThick * 10.);
+                if (aLog35 != nullptr)
+                {
+                  std::fprintf (aLog35, "%.3f tid %d   round %d ends after %.3f s: %d points, thickness %.6g, error %.6g, area %.6g %s - %s\n", fcNow(), fcTid(), (int)aRound35,
+                    fcNow() - aRoundStart35, (int)nbpnts, anExpThick, aDefl, Abs (square), square < 0.0 ? "(one way round)" : "(the other way round)",
+                    aDefl <= anExpThick ? "accurate enough" : aDiscrDefl <= aLeastStep ? "the step is no more than the least step" : "again, finer");
+                  std::fflush (aLog35);
+                }
               }
       
 	      //-- FlecheU*=10.0;
