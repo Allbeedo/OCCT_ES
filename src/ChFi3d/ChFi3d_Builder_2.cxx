@@ -1024,6 +1024,11 @@ ChFi3d_Builder::StartSol(const Handle(ChFiDS_Spine)&    Spine,
   Standard_Real Uf,Ul;
   
   TopoDS_Face F = TopoDS::Face(DStr.Shape(SD->Index(ons)));
+  // The section the walk goes on from must lie on a face: a null one (a rounding carried onto the edge beside a sliver face) was read
+  // through below by BRep_Tool::Surface, an access violation that ended the process. The walk cannot go on from there.
+  if (F.IsNull()) {
+    throw Standard_Failure("StartSol : chain is not possible, the previous section has no support face");
+  }
   if(!HSref.IsNull()) Fref = HSref->Face();
   const ChFiDS_CommonPoint& CP = SD->Vertex(isfirst,ons);
   HSBis.Nullify();
@@ -1209,6 +1214,10 @@ ChFi3d_Builder::StartSol(const Handle(ChFiDS_Spine)&    Spine,
 	    break;
 	  }
 	}
+	if (newedge.IsNull()) {
+	  // as below for an obstacle: the next face does not hold the arc, and its pcurve would be read through
+	  throw Standard_Failure("StartSol : chain is not possible, the next face does not hold the arc");
+	}
 	//gp_Vec Varc, VSurf;
         // In cas of Tangent output, the current face becomes the support face
 	if (SortieTangente(CP, F, SD, ons, 0.1)) { 
@@ -1254,6 +1263,10 @@ ChFi3d_Builder::StartSol(const Handle(ChFiDS_Spine)&    Spine,
 	    newedge = TopoDS::Edge(ex.Current());
 	    break;
 	  }
+	}
+	if (newedge.IsNull()) {
+	  // the obstacle face does not hold the arc the section stops on: read through below, an access violation that ended the process
+	  throw Standard_Failure("StartSol : chain is not possible, the obstacle face does not hold the arc");
 	}
 	HC->Initialize(newedge,Fv);
 	pons = HC->Value(W);
