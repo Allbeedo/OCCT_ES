@@ -51,6 +51,21 @@
 
 IMPLEMENT_STANDARD_RTTIEXT(IntCurvesFace_Intersector, Standard_Transient)
 
+// EngineeringStudio 0032: with Intf_SetOnePass(1), on the calling thread, a line meets a face's net
+// of triangles without Bnd_BoundSortBox's grid (Intf_Tool.cxx)
+extern "C" int  Intf_OnePass();
+extern "C" void Intf_SetLine(int theOn);
+
+namespace
+{
+struct IsLine
+{
+  IsLine() { Intf_SetLine(1); }
+
+  ~IsLine() { Intf_SetLine(0); }
+};
+} // namespace
+
 //
 static void ComputeSamplePars(const occ::handle<Adaptor3d_Surface>&     Hsurface,
                               const int                                 nbsu,
@@ -455,18 +470,27 @@ void IntCurvesFace_Intersector::Perform(const gp_Lin& L, const double ParMin, co
       return;
     }
     IntCurveSurface_ThePolygonOfHInter polygon(HLL, parinf, parsup, 2);
-#if OPTIMISATION
-    if (!myBndBounding)
+    if (Intf_OnePass()) // EngineeringStudio 0032: no grid, so none is made
     {
-      myBndBounding.reset(new Bnd_BoundSortBox());
-      myBndBounding->Initialize(
-        IntCurveSurface_ThePolyhedronToolOfHInter::Bounding(*myPolyhedron),
-        IntCurveSurface_ThePolyhedronToolOfHInter::ComponentsBounding(*myPolyhedron));
+      Bnd_BoundSortBox aNone;
+      IsLine           isLine;
+      HICS.Perform(HLL, polygon, Hsurface, *myPolyhedron, aNone);
     }
-    HICS.Perform(HLL, polygon, Hsurface, *myPolyhedron, *myBndBounding);
+    else
+    {
+#if OPTIMISATION
+      if (!myBndBounding)
+      {
+        myBndBounding.reset(new Bnd_BoundSortBox());
+        myBndBounding->Initialize(
+          IntCurveSurface_ThePolyhedronToolOfHInter::Bounding(*myPolyhedron),
+          IntCurveSurface_ThePolyhedronToolOfHInter::ComponentsBounding(*myPolyhedron));
+      }
+      HICS.Perform(HLL, polygon, Hsurface, *myPolyhedron, *myBndBounding);
 #else
-    HICS.Perform(HLL, polygon, Hsurface, *myPolyhedron);
+      HICS.Perform(HLL, polygon, Hsurface, *myPolyhedron);
 #endif
+    }
   }
 
   internalCall(HICS, parinf, parsup);

@@ -31,6 +31,58 @@
 #include <Extrema_ExtElC.hxx>
 #include <Extrema_POnCurv.hxx>
 
+extern "C" int Intf_LineOnePass(); // EngineeringStudio 0032: Intf_Tool.cxx
+
+// EngineeringStudio 0032: the triangles whose box (already wider by the polyhedron's deflection)
+// the line through two points passes, each box tested once.
+static void trianglesOnLine(const NCollection_Array1<Bnd_Box>& theBoxes,
+                            const gp_Pnt&                      theFrom,
+                            const gp_Pnt&                      theTo,
+                            NCollection_List<int>&             theList)
+{
+  const double p[3] = {theFrom.X(), theFrom.Y(), theFrom.Z()};
+  const double d[3] = {theTo.X() - p[0], theTo.Y() - p[1], theTo.Z() - p[2]};
+  for (int i = theBoxes.Lower(); i <= theBoxes.Upper(); ++i)
+  {
+    const Bnd_Box& aBox = theBoxes(i);
+    if (aBox.IsVoid())
+    {
+      continue;
+    }
+    double lo[3], hi[3];
+    aBox.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    double aFrom = RealFirst(), aTo = RealLast();
+    bool   isOn = true;
+    for (int k = 0; k < 3 && isOn; ++k)
+    {
+      if (std::abs(d[k]) <= gp::Resolution())
+      {
+        isOn = p[k] >= lo[k] && p[k] <= hi[k];
+        continue;
+      }
+      double t0 = (lo[k] - p[k]) / d[k], t1 = (hi[k] - p[k]) / d[k];
+      if (t0 > t1)
+      {
+        std::swap(t0, t1);
+      }
+      aFrom = std::max(aFrom, t0);
+      aTo   = std::min(aTo, t1);
+      isOn  = aFrom <= aTo;
+    }
+    if (isOn)
+    {
+      theList.Append(i);
+    }
+  }
+}
+
+#include <Intf_SectionPoint.hxx>
+#include <Intf_TangentZone.hxx>
+#include <Intf.hxx>
+
+#include <Extrema_ExtElC.hxx>
+#include <Extrema_POnCurv.hxx>
+
 static const int Pourcent3[4] = {0, 1, 2, 0};
 
 static bool IsInSegment(const gp_Vec& P1P2,
@@ -537,6 +589,17 @@ void Intf_InterferencePolygonPolyhedron::Interference(const Polygon3d&  thePolyg
   int indTri;
   BeginOfClosedPolygon = ToolPolygon3d::Closed(thePolyg);
 
+  // EngineeringStudio 0032: a line's triangles, each box tested once for the whole line
+  const bool            isOnePass = Intf_LineOnePass() != 0;
+  NCollection_List<int> aLineList;
+  if (isOnePass)
+  {
+    trianglesOnLine(ToolPolyh::ComponentsBounding(thePolyh)->Array1(),
+                    ToolPolygon3d::BeginOfSeg(thePolyg, 1),
+                    ToolPolygon3d::EndOfSeg(thePolyg, ToolPolygon3d::NbSegments(thePolyg)),
+                    aLineList);
+  }
+
   for (iLin = 1; iLin <= ToolPolygon3d::NbSegments(thePolyg); iLin++)
   {
 
@@ -548,7 +611,14 @@ void Intf_InterferencePolygonPolyhedron::Interference(const Polygon3d&  thePolyg
     //  Modified by MKK - Thu Oct  25 12:40:11 2007
     double                defPh = ToolPolyh::DeflectionOverEstimation(thePolyh);
     NCollection_List<int> maliste;
-    maliste = PolyhGrid.Compare(bofSeg);
+    if (isOnePass)
+    {
+      maliste = aLineList; // EngineeringStudio 0032
+    }
+    else
+    {
+      maliste = PolyhGrid.Compare(bofSeg);
+    }
     NCollection_List<int>::Iterator clt(maliste);
     //  Modified by MKK - Thu Oct  25 12:40:11 2007 Begin
     gp_Pnt p1, Beg0;

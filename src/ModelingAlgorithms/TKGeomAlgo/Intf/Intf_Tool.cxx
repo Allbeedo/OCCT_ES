@@ -42,6 +42,36 @@
 #include <Precision.hxx>
 #include <Standard_OutOfRange.hxx>
 
+// EngineeringStudio 0032: with Intf_SetOnePass(1), on the calling thread, the triangles of a face's
+// net near a line are found by testing each triangle's box against the line once
+// (Intf_InterferencePolygonPolyhedron), not through Bnd_BoundSortBox's grid and its maps. 0 (the
+// default): as before.
+static thread_local int ofOnePass = 0;
+
+extern "C" Standard_EXPORT void Intf_SetOnePass(int theOn)
+{
+  ofOnePass = theOn;
+}
+
+extern "C" Standard_EXPORT int Intf_OnePass()
+{
+  return ofOnePass;
+}
+
+// the polygon met now is one straight line (IntCurvesFace_Intersector says so): its triangles are
+// looked for once, not once for each of its pieces
+static thread_local int ofLine = 0;
+
+extern "C" Standard_EXPORT void Intf_SetLine(int theOn)
+{
+  ofLine = theOn;
+}
+
+extern "C" Standard_EXPORT int Intf_LineOnePass()
+{
+  return ofLine && ofOnePass;
+}
+
 //=================================================================================================
 
 Intf_Tool::Intf_Tool()
