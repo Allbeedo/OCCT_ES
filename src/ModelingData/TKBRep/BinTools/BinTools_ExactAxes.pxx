@@ -1,0 +1,109 @@
+// Created for EngineeringStudio (B1147), under the same licence as Open CASCADE Technology
+// (LGPL 2.1 with the OCCT exception).
+
+#ifndef _BinTools_ExactAxes_HeaderFile
+#define _BinTools_ExactAxes_HeaderFile
+
+#include <gp_Ax2.hxx>
+#include <gp_Ax22d.hxx>
+#include <gp_Ax3.hxx>
+
+#include <cmath>
+#include <cstring>
+#include <type_traits>
+
+//! Directions and axes read as they were written. Their constructors make the numbers unit and
+//! square again, which changes the last digits of ones that already are: a shape read back was not
+//! the shape that was written. What is not unit and square to the last digits still goes through
+//! the constructors.
+namespace BinTools_ExactAxes
+{
+static const double THE_EXACT = 1.e-14;
+
+//! The value of a gp type from the numbers it is made of.
+template <class T, size_t N>
+T Raw(const double (&theNumbers)[N])
+{
+  static_assert(std::is_trivially_copyable<T>::value && sizeof(T) == N * sizeof(double),
+                "a gp type of plain numbers");
+  T aValue;
+  std::memcpy(static_cast<void*>(&aValue), theNumbers, sizeof(T));
+  return aValue;
+}
+
+inline gp_Dir Direction(const double theX, const double theY, const double theZ)
+{
+  if (std::abs(theX * theX + theY * theY + theZ * theZ - 1.) > THE_EXACT)
+    return gp_Dir(theX, theY, theZ);
+  const double aNumbers[3] = {theX, theY, theZ};
+  return Raw<gp_Dir>(aNumbers);
+}
+
+inline gp_Dir2d Direction(const double theX, const double theY)
+{
+  if (std::abs(theX * theX + theY * theY - 1.) > THE_EXACT)
+    return gp_Dir2d(theX, theY);
+  const double aNumbers[2] = {theX, theY};
+  return Raw<gp_Dir2d>(aNumbers);
+}
+
+//! Whether the three directions are square to each other and theY is where the axis and theX put it
+//! (or opposite, for a left-handed one).
+inline bool IsSquare(const gp_Dir& theAxis,
+                     const gp_Dir& theX,
+                     const gp_Dir& theY,
+                     const bool    theMayBeLeft)
+{
+  const gp_XYZ aY = theAxis.XYZ().Crossed(theX.XYZ());
+  return std::abs(theAxis.Dot(theX)) <= THE_EXACT
+         && ((aY - theY.XYZ()).SquareModulus() <= THE_EXACT * THE_EXACT
+             || (theMayBeLeft && (aY + theY.XYZ()).SquareModulus() <= THE_EXACT * THE_EXACT));
+}
+
+//! gp_Ax2 and gp_Ax3 hold a point, the axis, then Y and X.
+template <class T>
+T Axes(const gp_Pnt& theP, const gp_Dir& theAxis, const gp_Dir& theX, const gp_Dir& theY)
+{
+  const double aNumbers[12] = {theP.X(),
+                               theP.Y(),
+                               theP.Z(),
+                               theAxis.X(),
+                               theAxis.Y(),
+                               theAxis.Z(),
+                               theY.X(),
+                               theY.Y(),
+                               theY.Z(),
+                               theX.X(),
+                               theX.Y(),
+                               theX.Z()};
+  return Raw<T>(aNumbers);
+}
+
+inline gp_Ax2 Ax2(const gp_Pnt& theP, const gp_Dir& theAxis, const gp_Dir& theX, const gp_Dir& theY)
+{
+  return IsSquare(theAxis, theX, theY, false) ? Axes<gp_Ax2>(theP, theAxis, theX, theY)
+                                              : gp_Ax2(theP, theAxis, theX);
+}
+
+inline gp_Ax3 Ax3(const gp_Pnt& theP, const gp_Dir& theAxis, const gp_Dir& theX, const gp_Dir& theY)
+{
+  if (IsSquare(theAxis, theX, theY, true))
+    return Axes<gp_Ax3>(theP, theAxis, theX, theY);
+  gp_Ax3 anAxes(theP, theAxis, theX);
+  if (theY.DotCross(theAxis, theX) < 0)
+    anAxes.YReverse();
+  return anAxes;
+}
+
+inline gp_Ax22d Ax22d(const gp_Pnt2d& theP, const gp_Dir2d& theX, const gp_Dir2d& theY)
+{
+  const gp_XY aLeft(-theX.Y(), theX.X());
+  if ((aLeft - theY.XY()).SquareModulus() > THE_EXACT * THE_EXACT
+      && (aLeft + theY.XY()).SquareModulus() > THE_EXACT * THE_EXACT)
+    return gp_Ax22d(theP, theX, theY);
+  const double aNumbers[6] = {theP.X(), theP.Y(), theY.X(), theY.Y(), theX.X(), theX.Y()};
+  return Raw<gp_Ax22d>(aNumbers);
+}
+} // namespace BinTools_ExactAxes
+
+#endif

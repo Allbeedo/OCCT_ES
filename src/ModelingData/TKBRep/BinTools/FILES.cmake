@@ -8,6 +8,7 @@ set(OCCT_BinTools_FILES
   BinTools_Curve2dSet.hxx
   BinTools_CurveSet.cxx
   BinTools_CurveSet.hxx
+  BinTools_ExactAxes.pxx
   BinTools_FormatVersion.hxx
   BinTools_IStream.cxx
   BinTools_IStream.hxx

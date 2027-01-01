@@ -365,6 +365,25 @@ void gp_Trsf::SetValues(const double a11,
   double s = M.Determinant();
   Standard_ConstructionError_Raise_if(std::abs(s) < gp::Resolution(),
                                       "gp_Trsf::SetValues, null determinant");
+
+  // A rotation or a mirror already exact to the last digits is kept as it is given. It used to be
+  // scaled by the cube root of its determinant and made orthogonal again, which changes the last
+  // digits each time: a placement written to a file and read back was not the one that was written,
+  // and read once more it changed again.
+  static const double THE_EXACT = 1.e-14;
+  if (std::abs(std::abs(s) - 1.) <= THE_EXACT && std::abs(col1.SquareModulus() - 1.) <= THE_EXACT
+      && std::abs(col2.SquareModulus() - 1.) <= THE_EXACT
+      && std::abs(col3.SquareModulus() - 1.) <= THE_EXACT && std::abs(col1.Dot(col2)) <= THE_EXACT
+      && std::abs(col1.Dot(col3)) <= THE_EXACT && std::abs(col2.Dot(col3)) <= THE_EXACT)
+  {
+    scale = s > 0 ? 1. : -1.;
+    if (s < 0)
+      M.Multiply(-1.);
+    shape  = gp_CompoundTrsf;
+    matrix = M;
+    loc    = col4;
+    return;
+  }
   if (s > 0)
   {
     s = std::pow(s, 1. / 3.);
