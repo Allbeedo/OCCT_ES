@@ -1,3 +1,5 @@
+#include <vector>
+#include <algorithm>
 // Created by: Peter KURNEV
 // Copyright (c) 1999-2014 OPEN CASCADE SAS
 //
@@ -996,16 +998,54 @@ public:
       Standard_Real aD2 = aP1.SquareDistance (aP2);
       if (aD2 < aTolSum2)
       {
-        myPairs.push_back (PairIDs (anID1, anID2));
+        Join (anID1, anID2);
         return Standard_True;
       }
     }
     return Standard_False;
   }
 
+  //! Prepares the groups for theNbV vertices (1-based ids).
+  void SetNbVertices (const Standard_Integer theNbV)
+  {
+    myParent.assign (theNbV + 1, 0);
+    for (Standard_Integer i = 0; i <= theNbV; ++i) myParent[i] = i;
+    myFirstSeen.clear();
+  }
+
+  //! The group (root) of theID.
+  Standard_Integer Find (Standard_Integer theID)
+  {
+    while (myParent[theID] != theID)
+    {
+      myParent[theID] = myParent[myParent[theID]];
+      theID = myParent[theID];
+    }
+    return theID;
+  }
+
+  //! The vertices in the order the accepted pairs first named them (the order of the map of pairs this replaces).
+  const std::vector<Standard_Integer>& FirstSeen() const { return myFirstSeen; }
+
 protected:
+  //! Joins the groups of two vertices that interfere, keeping memory linear in the number of vertices: a cluster of k
+  //! coincident vertices used to keep k*(k-1)/2 pairs.
+  void Join (const Standard_Integer theID1, const Standard_Integer theID2)
+  {
+    for (Standard_Integer anID : {theID1, theID2})
+    {
+      if (mySeen.size() <= static_cast<size_t>(anID)) mySeen.resize (myParent.size(), false);
+      if (!mySeen[anID]) { mySeen[anID] = true; myFirstSeen.push_back (anID); }
+    }
+    const Standard_Integer aR1 = Find (theID1), aR2 = Find (theID2);
+    if (aR1 != aR2) myParent[std::max (aR1, aR2)] = std::min (aR1, aR2);
+  }
+
   const TopTools_IndexedDataMapOfShapeReal * myVertices;
   Standard_Real myFuzzyValue;
+  std::vector<Standard_Integer> myParent;
+  std::vector<bool> mySeen;
+  std::vector<Standard_Integer> myFirstSeen;
 };
 //
 /////////////////////////////////////////////////////////////////////////
@@ -1055,39 +1095,31 @@ void BOPAlgo_Tools::IntersectVertices(const TopTools_IndexedDataMapOfShapeReal& 
   aPairSelector.SetSame (Standard_True);
   aPairSelector.SetMapOfVerticesTolerances (theVertices);
   aPairSelector.SetFuzzyValue (theFuzzyValue);
+  aPairSelector.SetNbVertices (aNbV);
   aPairSelector.Select();
 
-  // Treat the selected pairs
-  const std::vector<BOPTools_BoxPairSelector::PairIDs>& aPairs = aPairSelector.Pairs();
-  const Standard_Integer aNbPairs = static_cast<Standard_Integer> (aPairs.size());
-
-  // Collect interfering pairs
-  Handle(NCollection_IncAllocator) anAlloc = new NCollection_IncAllocator;
-  NCollection_IndexedDataMap<Standard_Integer, TColStd_ListOfInteger> aMILI (1, anAlloc);
-
-  for (Standard_Integer iPair = 0; iPair < aNbPairs; ++iPair)
+  // The chains: one per group of interfering vertices, in the order its first vertex was first named by a pair, each
+  // listing its vertices in that order.
+  const std::vector<Standard_Integer>& aSeen = aPairSelector.FirstSeen();
+  std::vector<Standard_Integer> aChainOf (aNbV + 1, -1);
+  std::vector<TopTools_ListOfShape*> aChains;
+  for (const Standard_Integer anID : aSeen)
   {
-    const BOPTools_BoxPairSelector::PairIDs& aPair = aPairs[iPair];
-    BOPAlgo_Tools::FillMap (aPair.ID1, aPair.ID2, aMILI, anAlloc);
+    const Standard_Integer aRoot = aPairSelector.Find (anID);
+    if (aChainOf[aRoot] < 0)
+    {
+      aChainOf[aRoot] = static_cast<Standard_Integer> (aChains.size());
+      aChains.push_back (&theChains.Append (TopTools_ListOfShape()));
+    }
+    aChains[aChainOf[aRoot]]->Append (theVertices.FindKey (anID));
   }
-
-  NCollection_List<TColStd_ListOfInteger> aBlocks(anAlloc);
-  BOPAlgo_Tools::MakeBlocks (aMILI, aBlocks, anAlloc);
-
-  NCollection_List<TColStd_ListOfInteger>::Iterator itLI (aBlocks);
-  for (; itLI.More(); itLI.Next())
-  {
-    const TColStd_ListOfInteger& aLI = itLI.Value();
-    TopTools_ListOfShape &aChain = theChains.Append (TopTools_ListOfShape());
-    
-    for (TColStd_ListOfInteger::Iterator itI (aLI); itI.More(); itI.Next())
-      aChain.Append (theVertices.FindKey (itI.Value()));
-  }
+  std::vector<bool> anInChain (aNbV + 1, false);
+  for (const Standard_Integer anID : aSeen) anInChain[anID] = true;
 
   // Add not interfered vertices as a chain of 1 element
   for (Standard_Integer i = 1; i <= aNbV; ++i)
   {
-    if (!aMILI.Contains (i))
+    if (!anInChain[i])
     {
       TopTools_ListOfShape &aChain = theChains.Append (TopTools_ListOfShape());
       aChain.Append (theVertices.FindKey(i));
