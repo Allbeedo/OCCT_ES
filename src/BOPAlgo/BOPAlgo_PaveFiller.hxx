@@ -33,6 +33,8 @@
 #include <BOPDS_MapOfPair.hxx>
 #include <BOPDS_MapOfPaveBlock.hxx>
 #include <BOPDS_PDS.hxx>
+#include <NCollection_DataMap.hxx>
+#include <NCollection_List.hxx>
 #include <BOPDS_PIterator.hxx>
 #include <BOPDS_VectorOfCurve.hxx>
 #include <BOPTools_BoxTree.hxx>
@@ -639,6 +641,10 @@ protected: //! Analyzing Progress steps
 protected: //! Fields
 
   TopTools_ListOfShape myArguments;
+  //! The interferences that made a new vertex, by the shape on their first side (GetStickVertices): each entry is
+  //! its place in the order VV, VE, EE, VF, EF. Built again when one of those lists has grown.
+  NCollection_DataMap<Standard_Integer, NCollection_List<Standard_Integer> > myStickIndex;
+  Standard_Integer myStickIndexSizes[5] = {-1, -1, -1, -1, -1};
   BOPDS_PDS myDS;
   BOPDS_PIterator myIterator;
   Handle(IntTools_Context) myContext;
