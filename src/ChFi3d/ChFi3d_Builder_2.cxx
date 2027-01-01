@@ -1255,6 +1255,11 @@ ChFi3d_Builder::StartSol(const Handle(ChFiDS_Spine)&    Spine,
 	    break;
 	  }
 	}
+	if(newedge.IsNull()){
+	  // The arc is not an edge of the new face: no obstacle to go on along.
+	  Spine->SetErrorStatus(ChFiDS_StartsolFailure);
+	  throw Standard_Failure("StartSol : chain is not possible, new obstacle not found");
+	}
 	HC->Initialize(newedge,Fv);
 	pons = HC->Value(W);
 	HCref->Initialize(E,F);
