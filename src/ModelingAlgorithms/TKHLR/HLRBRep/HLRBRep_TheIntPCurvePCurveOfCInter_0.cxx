@@ -212,4 +212,52 @@ extern "C" Standard_EXPORT void HLRBRep_PiecesCounted(long* theCounts, double* t
   theSums[2] = scNewMs;
 }
 
+// 0046: with the flag set on this thread, and only beside 0030's precision: the nearest point on
+// the other line is found from its pieces by halving, not from 50 points in 100 steps (snNearest).
+// 1: so; 2: both, compared, the old answer used; 3: both, the new one used.
+// ES_DBG_HLR_NEAREST=<file>: a line per search (debug only).
+namespace
+{
+thread_local int  snMode  = 0;
+thread_local long snAsked = 0, snHalvings = 0, snMost = 0, snEnds = 0, snWorse = 0, snBetter = 0,
+                  snBeyond  = 0;
+thread_local double snOldMs = 0, snNewMs = 0;
+
+std::FILE* snFile()
+{
+  static std::FILE* f = [] {
+    const char* p = std::getenv("ES_DBG_HLR_NEAREST");
+    return p != nullptr && *p != 0 ? std::fopen(p, "a") : (std::FILE*)nullptr;
+  }();
+  return f;
+}
+} // namespace
+
+extern "C" Standard_EXPORT void HLRBRep_SetNearest(int theMode)
+{
+  snMode = theMode;
+  if (theMode != 0)
+  {
+    snAsked = snHalvings = snMost = snEnds = snWorse = snBetter = snBeyond = 0;
+    snOldMs = snNewMs = 0;
+  }
+  else if (snFile() != nullptr)
+  {
+    std::fflush(snFile());
+  }
+}
+
+// searches, halvings in all, most for one, nearer ends taken, compared: the old one nearer, the new
+// one nearer, the old one beyond the part asked about; ms before, ms now
+extern "C" Standard_EXPORT void HLRBRep_NearestCounted(long* theCounts, double* theMs)
+{
+  const long n[] = {snAsked, snHalvings, snMost, snEnds, snWorse, snBetter, snBeyond};
+  for (int i = 0; i < 7; i++)
+  {
+    theCounts[i] = n[i];
+  }
+  theMs[0] = snOldMs;
+  theMs[1] = snNewMs;
+}
+
 #include <IntCurve_IntPolyPolyGen.gxx>
