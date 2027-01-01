@@ -33,6 +33,7 @@
 #include <NCollection_BaseAllocator.hxx>
 #include <Standard_ErrorHandler.hxx>
 #include <Standard_Failure.hxx>
+#include <BRepClass3d_CutRules.hxx>
 
 namespace
 {
@@ -242,9 +243,13 @@ void BOPAlgo_PaveFiller::Perform(const Message_ProgressRange& theRange)
 
 void BOPAlgo_PaveFiller::PerformInternal(const Message_ProgressRange& theRange)
 {
+  BRepClass3d_CutRules::Stages aStages48(
+    "finding crossings"); // EngineeringStudio 0048: how long every stage takes (said only for a
+                          // drawing reading, in ES_DBG_CUT)
   Message_ProgressScope aPS(theRange, "Performing intersection of shapes", 100);
 
   Init(aPS.Next(5));
+  aStages48.Done("boxes");
   if (HasErrors())
   {
     return;
@@ -255,18 +260,21 @@ void BOPAlgo_PaveFiller::PerformInternal(const Message_ProgressRange& theRange)
   analyzeProgress(95, aSteps);
   //
   Prepare(aPS.Next(aSteps.GetStep(PIOperation_Prepare)));
+  aStages48.Done("prepared");
   if (HasErrors())
   {
     return;
   }
   // 00
   PerformVV(aPS.Next(aSteps.GetStep(PIOperation_PerformVV)));
+  aStages48.Done("corner-corner");
   if (HasErrors())
   {
     return;
   }
   // 01
   PerformVE(aPS.Next(aSteps.GetStep(PIOperation_PerformVE)));
+  aStages48.Done("corner-edge");
   if (HasErrors())
   {
     return;
@@ -275,6 +283,7 @@ void BOPAlgo_PaveFiller::PerformInternal(const Message_ProgressRange& theRange)
   UpdatePaveBlocksWithSDVertices();
   // 11
   PerformEE(aPS.Next(aSteps.GetStep(PIOperation_PerformEE)));
+  aStages48.Done("edge-edge");
   if (HasErrors())
   {
     return;
@@ -282,6 +291,7 @@ void BOPAlgo_PaveFiller::PerformInternal(const Message_ProgressRange& theRange)
   UpdatePaveBlocksWithSDVertices();
   // 02
   PerformVF(aPS.Next(aSteps.GetStep(PIOperation_PerformVF)));
+  aStages48.Done("corner-face");
   if (HasErrors())
   {
     return;
@@ -289,6 +299,7 @@ void BOPAlgo_PaveFiller::PerformInternal(const Message_ProgressRange& theRange)
   UpdatePaveBlocksWithSDVertices();
   // 12
   PerformEF(aPS.Next(aSteps.GetStep(PIOperation_PerformEF)));
+  aStages48.Done("edge-face");
   if (HasErrors())
   {
     return;
@@ -312,6 +323,7 @@ void BOPAlgo_PaveFiller::PerformInternal(const Message_ProgressRange& theRange)
   // Force Edge/Face intersection after increase
   // of the tolerance values of their vertices
   ForceInterfEF(aPS.Next(aSteps.GetStep(PIOperation_ForceInterfEF)));
+  aStages48.Done("looked at again");
   if (HasErrors())
   {
     return;
@@ -319,6 +331,7 @@ void BOPAlgo_PaveFiller::PerformInternal(const Message_ProgressRange& theRange)
   //
   // 22
   PerformFF(aPS.Next(aSteps.GetStep(PIOperation_PerformFF)));
+  aStages48.Done("face-face");
   if (HasErrors())
   {
     return;
@@ -329,6 +342,7 @@ void BOPAlgo_PaveFiller::PerformInternal(const Message_ProgressRange& theRange)
   myDS->RefineFaceInfoIn();
   //
   MakeSplitEdges(aPS.Next(aSteps.GetStep(PIOperation_MakeSplitEdges)));
+  aStages48.Done("edges split");
   if (HasErrors())
   {
     return;
@@ -337,6 +351,7 @@ void BOPAlgo_PaveFiller::PerformInternal(const Message_ProgressRange& theRange)
   UpdatePaveBlocksWithSDVertices();
   //
   MakeBlocks(aPS.Next(aSteps.GetStep(PIOperation_MakeBlocks)));
+  aStages48.Done("crossing lines");
   if (HasErrors())
   {
     return;
@@ -349,14 +364,17 @@ void BOPAlgo_PaveFiller::PerformInternal(const Message_ProgressRange& theRange)
   myDS->RefineFaceInfoOn();
   //
   RemoveMicroEdges();
+  aStages48.Done("tidied");
   //
   MakePCurves(aPS.Next(aSteps.GetStep(PIOperation_MakePCurves)));
+  aStages48.Done("curves on faces");
   if (HasErrors())
   {
     return;
   }
   //
   ProcessDE(aPS.Next(aSteps.GetStep(PIOperation_ProcessDE)));
+  aStages48.Done("point edges");
   if (HasErrors())
   {
     return;

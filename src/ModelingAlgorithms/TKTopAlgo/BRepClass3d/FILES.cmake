@@ -7,6 +7,8 @@ set(OCCT_BRepClass3d_FILES
   BRepClass3d_BndBoxTree.hxx
   BRepClass3d_BndBoxTree.cxx
 
+  BRepClass3d_CutRules.cxx
+  BRepClass3d_CutRules.hxx
   BRepClass3d_Intersector3d.cxx
   BRepClass3d_Intersector3d.hxx
   BRepClass3d_Intersector3d.lxx

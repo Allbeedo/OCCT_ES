@@ -35,6 +35,10 @@
 #include <NCollection_Array2.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_HArray1.hxx>
+#include <IntTools_ReadingRules.hxx>
+#include <algorithm>
+#include <cmath>
+#include <vector>
 
 IMPLEMENT_STANDARD_RTTIEXT(IntTools_TopolTool, Adaptor3d_TopolTool)
 
@@ -80,6 +84,133 @@ void IntTools_TopolTool::Initialize(const occ::handle<Adaptor3d_Surface>& theSur
   myNbSmplV = 0;
   myDU      = 1.;
   myDV      = 1.;
+}
+
+// EngineeringStudio 0048 C6 (the owner's condition, 2027-01-01): how many samples a face needs in
+// each direction, from the reading's precision P and the face's own size alone: round, a step of 2
+// acos(1 - P / radius) - the arc leaves its chord by P; free, every line along the face halved
+// until each piece is straight within P. WHY IT ENDS: a piece shorter than P cannot leave its
+// straight line by P. Straight takes two: a net of points has at least two lines each way.
+static void Samples48(const occ::handle<Adaptor3d_Surface>& theS,
+                      double                                theU1,
+                      double                                theU2,
+                      double                                theV1,
+                      double                                theV2,
+                      int&                                  theNbU,
+                      int&                                  theNbV)
+{
+  const double P     = BRepClass3d_CutRules::P();
+  const auto   round = [P](double theRadius, double theAngle) {
+    const double aStep = theRadius > P ? 2. * std::acos(1. - P / theRadius)
+                                         : M_PI; // all of it within P: half a turn a step
+    return (int)std::ceil(theAngle / aStep);
+  };
+  const auto along = [&](bool isU, const std::vector<double>& theOther) {
+    int          aMost = 1;
+    const double a = isU ? theU1 : theV1, b = isU ? theU2 : theV2;
+    for (const double o : theOther)
+    {
+      IntTools_ReadingRules::Path          aPath;
+      const occ::handle<Adaptor3d_Surface> s = theS;
+      aPath.D1                               = [s, isU, o](double t, gp_Pnt& p, gp_Vec& v) {
+        gp_Vec w;
+        if (isU)
+        {
+          s->D1(t, o, p, v, w);
+        }
+        else
+        {
+          s->D1(o, t, p, w, v);
+        }
+      };
+      aPath.P      = P;
+      aPath.Least  = isU ? theS->UResolution(P) : theS->VResolution(P);
+      aPath.IsLine = false;
+      aPath.Nodes.push_back(a);
+      const int n = isU ? theS->NbUIntervals(GeomAbs_CN) : theS->NbVIntervals(GeomAbs_CN);
+      NCollection_Array1<double> aKnots(1, n + 1);
+      if (isU)
+      {
+        theS->UIntervals(aKnots, GeomAbs_CN);
+      }
+      else
+      {
+        theS->VIntervals(aKnots, GeomAbs_CN);
+      }
+      for (int i = 1; i <= n + 1; ++i)
+      {
+        if (aKnots(i) > aPath.Nodes.back() && aKnots(i) < b)
+        {
+          aPath.Nodes.push_back(aKnots(i));
+        }
+      }
+      aPath.Nodes.push_back(b);
+      std::vector<double> aCuts;
+      int                 aLooks = 0;
+      IntTools_ReadingRules::Halve(aPath, nullptr, nullptr, &aCuts, aLooks);
+      aMost = std::max(aMost, (int)aCuts.size() - 1);
+    }
+    return aMost;
+  };
+  const auto lines =
+    [&](bool isU) // where the face is put together from pieces, and the middle of each
+  {
+    std::vector<double> aList;
+    const double        a = isU ? theU1 : theV1, b = isU ? theU2 : theV2;
+    const int           n = isU ? theS->NbUIntervals(GeomAbs_CN) : theS->NbVIntervals(GeomAbs_CN);
+    NCollection_Array1<double> aKnots(1, n + 1);
+    if (isU)
+    {
+      theS->UIntervals(aKnots, GeomAbs_CN);
+    }
+    else
+    {
+      theS->VIntervals(aKnots, GeomAbs_CN);
+    }
+    for (int i = 1; i <= n + 1; ++i)
+    {
+      const double k = std::min(std::max(aKnots(i), a), b);
+      if (!aList.empty() && k > aList.back())
+      {
+        aList.push_back(0.5 * (aList.back() + k));
+      }
+      if (aList.empty() || k > aList.back())
+      {
+        aList.push_back(k);
+      }
+    }
+    return aList;
+  };
+  theNbU = theNbV = 1;
+  switch (theS->GetType())
+  {
+    case GeomAbs_Plane:
+      break;
+    case GeomAbs_Cylinder:
+      theNbU = round(theS->Cylinder().Radius(), theU2 - theU1);
+      break;
+    case GeomAbs_Cone: {
+      const gp_Cone c = theS->Cone();
+      theNbU          = round(std::max(std::abs(c.RefRadius() + theV1 * std::sin(c.SemiAngle())),
+                              std::abs(c.RefRadius() + theV2 * std::sin(c.SemiAngle()))),
+                     theU2 - theU1);
+      break;
+    }
+    case GeomAbs_Sphere:
+      theNbU = round(theS->Sphere().Radius(), theU2 - theU1);
+      theNbV = round(theS->Sphere().Radius(), theV2 - theV1);
+      break;
+    case GeomAbs_Torus:
+      theNbU = round(theS->Torus().MajorRadius() + theS->Torus().MinorRadius(), theU2 - theU1);
+      theNbV = round(theS->Torus().MinorRadius(), theV2 - theV1);
+      break;
+    default:
+      theNbU = along(true, lines(false));
+      theNbV = along(false, lines(true));
+      break;
+  }
+  theNbU = std::max(theNbU, 2);
+  theNbV = std::max(theNbV, 2);
 }
 
 //=================================================================================================
@@ -391,6 +522,16 @@ void IntTools_TopolTool::ComputeSamplePoints()
       nbsv = 10;
     }
     break;
+  }
+  // 0048 C6: which of the two ways is being worked out is said by IntTools_FaceFace, which compares
+  // what the two faces' crossing comes to
+  if (const int aDoing48 = BRepClass3d_CutRules::Doing::Now(BRepClass3d_CutRules::FaceSamples))
+  {
+    if (aDoing48 == 1)
+    {
+      Samples48(myS, uinf, usup, vinf, vsup, nbsu, nbsv);
+    }
+    BRepClass3d_CutRules::Doing::Look(nbsu * nbsv);
   }
   myNbSmplU = nbsu;
   myNbSmplV = nbsv;

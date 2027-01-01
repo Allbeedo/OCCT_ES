@@ -53,7 +53,10 @@
 #include <TopoDS_Wire.hxx>
 #include <Poly.hxx>
 
+#include <BRepClass3d_CutRules.hxx>
 #include <cstdio>
+#include <deque>
+#include <utility>
 
 // #define DEBUG_PCLASS_POLYGON
 #ifdef DEBUG_PCLASS_POLYGON
@@ -214,16 +217,88 @@ void IntTools_FClass2d::Init(const TopoDS_Face& aFace, const double TolUV)
         du                = plbid - pfbid;
         const int NBSTEPS = 10;
         double    aPrec2  = 0.25 * Precision::Confusion() * Precision::Confusion();
-        degenerated       = true;
-        for (int i = 0; i <= NBSTEPS; i++)
+        // EngineeringStudio 0048 C2 (the owner's condition, 2027-01-01): instead of eleven points,
+        // the two ends, then the middle of each half, of each quarter ... WHY IT ENDS: at the first
+        // point outside (nearly always an end), or once a piece is too short for the curve to leave
+        // OCCT's accuracy within it.
+        const int aWay48 = BRepClass3d_CutRules::Way(BRepClass3d_CutRules::PointEdge);
+        BRepClass3d_CutRules::Record aRecord48(BRepClass3d_CutRules::PointEdge);
+        bool                         aNew48 = true;
+        if (aWay48 != BRepClass3d_CutRules::Off)
         {
-          double U    = pfbid + i * du / NBSTEPS;
-          gp_Pnt P3db = C3d.Value(U);
-          double aR2  = P3da.SquareDistance(P3db);
-          if (aR2 > aPrec2)
+          const double aLeast = C3d.Resolution(Precision::Confusion());
+          for (const double t : {pfbid, plbid})
           {
-            degenerated = false;
-            break;
+            if (aNew48)
+            {
+              ++aRecord48.NewLooks;
+              aNew48 = P3da.SquareDistance(C3d.Value(t)) <= aPrec2;
+            }
+          }
+          std::deque<std::pair<double, double>> aPieces;
+          const double                          aMid = 0.5 * (pfbid + plbid);
+          if (aNew48)
+          {
+            aPieces.push_back({pfbid, aMid});
+            aPieces.push_back({aMid, plbid});
+          }
+          while (aNew48 && !aPieces.empty())
+          {
+            const std::pair<double, double> p = aPieces.front();
+            aPieces.pop_front();
+            const double m = 0.5 * (p.first + p.second);
+            if (std::abs(p.second - p.first) <= aLeast || m == p.first || m == p.second)
+            {
+              continue;
+            }
+            ++aRecord48.NewLooks;
+            aNew48 = P3da.SquareDistance(C3d.Value(m)) <= aPrec2;
+            aPieces.push_back({p.first, m});
+            aPieces.push_back({m, p.second});
+          }
+          aRecord48.NewDone();
+          degenerated = aNew48;
+        }
+        if (BRepClass3d_CutRules::OldToo(aWay48))
+        {
+          degenerated = true;
+          for (int i = 0; i <= NBSTEPS; i++)
+          {
+            double U    = pfbid + i * du / NBSTEPS;
+            gp_Pnt P3db = C3d.Value(U);
+            double aR2  = P3da.SquareDistance(P3db);
+            ++aRecord48.OldLooks;
+            if (aR2 > aPrec2)
+            {
+              degenerated = false;
+              break;
+            }
+          }
+        }
+        if (aWay48 != BRepClass3d_CutRules::Off)
+        {
+          if (BRepClass3d_CutRules::OldToo(aWay48))
+          {
+            aRecord48.OldDone();
+          }
+          const bool isSame = !BRepClass3d_CutRules::OldToo(aWay48) || degenerated == aNew48;
+          if (isSame && !aNew48)
+          {
+            aRecord48.Count(true); // an ordinary edge, told at once: no line of its own
+          }
+          else
+          {
+            aRecord48.Say(isSame,
+                          "edge round (%.4f, %.4f, %.4f): %s (before: %s)",
+                          P3da.X(),
+                          P3da.Y(),
+                          P3da.Z(),
+                          aNew48 ? "only a point" : "an edge",
+                          degenerated ? "only a point" : "an edge");
+          }
+          if (BRepClass3d_CutRules::UsesNew(aWay48))
+          {
+            degenerated = aNew48;
           }
         }
       } // if(!degenerated)
@@ -468,8 +543,34 @@ void IntTools_FClass2d::Init(const TopoDS_Face& aFace, const double TolUV)
         double aDefl      = std::max(FlecheU, FlecheV);
         double aDiscrDefl = std::min(aDefl * 0.1, anExpThick * 10.);
         bool   isChanged  = false;
+        // EngineeringStudio 0048 C3 (the owner's condition, 2027-01-01; compared only, OCCT's
+        // rounds are the ones used): looking again is worth it only while the error is larger than
+        // the outline is thick AND the last round made it smaller by more than that. Said: at which
+        // round the condition would have stopped, and with what error.
+        const int aWay48 = BRepClass3d_CutRules::Way(BRepClass3d_CutRules::InsideFace);
+        BRepClass3d_CutRules::Record aRecord48(BRepClass3d_CutRules::InsideFace);
+        int                          aRounds48 = 0, aStop48 = -1;
+        double aFirstDefl48 = aDefl, aStopDefl48 = aDefl, aStopThick48 = anExpThick,
+               aStopArea48 = aS, aBefore48 = RealLast();
+        long long aPoints48 = 0, aStopPoints48 = 0;
         while (aDefl > anExpThick && aDiscrDefl > 1e-7)
         {
+          if (aWay48 != BRepClass3d_CutRules::Off && aStop48 < 0
+              && !(aBefore48 - aDefl > anExpThick))
+          {
+            aStop48       = aRounds48;
+            aStopDefl48   = aDefl;
+            aStopThick48  = anExpThick;
+            aStopPoints48 = aPoints48;
+            double aPer48 = 0.;
+            if (aRounds48 > 0)
+            {
+              Poly::PolygonProperties(SeqPnt2d, aStopArea48, aPer48);
+            }
+            aRecord48.NewDone();
+          }
+          aBefore48 = aDefl;
+          ++aRounds48;
           // Deflection of the polygon is too much for this ratio of area and perimeter,
           // and this might lead to self-intersections.
           // Discretize the wire more tightly to eliminate the error.
@@ -535,11 +636,43 @@ void IntTools_FClass2d::Init(const TopoDS_Face& aFace, const double TolUV)
           anExpThick = std::max(2. * std::abs(aS) / aPer, 1e-7);
           aDefl      = std::max(FlecheU, FlecheV);
           aDiscrDefl = std::min(aDiscrDefl * 0.1, anExpThick * 10.);
+          aPoints48 += SeqPnt2d.Length();
         }
 
         if (isChanged)
         {
           Poly::PolygonProperties(SeqPnt2d, aS, aPer);
+        }
+        if (aWay48 != BRepClass3d_CutRules::Off && aRounds48 > 0)
+        {
+          if (aStop48 < 0)
+          {
+            aStop48       = aRounds48;
+            aStopDefl48   = aDefl;
+            aStopThick48  = anExpThick;
+            aStopArea48   = aS;
+            aStopPoints48 = aPoints48;
+            aRecord48.NewDone();
+          }
+          aRecord48.OldDone();
+          aRecord48.NewLooks = aStopPoints48;
+          aRecord48.OldLooks = aPoints48;
+          aRecord48.Say(
+            aStop48 == aRounds48,
+            "outline of %d edge(s), error %.3g at first: the condition stops after %d round(s), "
+            "error %.3g, thickness %.3g, area %.9g; OCCT after %d, error %.3g, "
+            "thickness %.3g, area %.9g, %s side",
+            NbEdges,
+            aFirstDefl48,
+            aStop48,
+            aStopDefl48,
+            aStopThick48,
+            aStopArea48,
+            aRounds48,
+            aDefl,
+            anExpThick,
+            aS,
+            (aStopArea48 > 0.) == (aS > 0.) ? "the same" : "THE OTHER");
         }
         //
         if (FlecheU < Toluv)

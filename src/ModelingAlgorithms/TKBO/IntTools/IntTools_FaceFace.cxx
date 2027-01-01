@@ -533,7 +533,69 @@ void IntTools_FaceFace::Perform(const TopoDS_Face& aF1,
 #endif
 
   const bool isGeomInt = isTreatAnalityc(aBAS1, aBAS2, myTol);
-  if (aF1.IsSame(aF2))
+  // EngineeringStudio 0048 C6 (the owner's condition, 2027-01-01): the samples on a curved face by
+  // the precision and its size (IntTools_TopolTool); both ways are only worked out where the first
+  // asks for samples at all - most pairs of faces are crossed by formula.
+  const int aWay48 = aF1.IsSame(aF2) ? (int)BRepClass3d_CutRules::Off
+                                     : BRepClass3d_CutRules::Way(BRepClass3d_CutRules::FaceSamples);
+  if (aWay48 != BRepClass3d_CutRules::Off)
+  {
+    BRepClass3d_CutRules::Record            aRecord48(BRepClass3d_CutRules::FaceSamples);
+    const IntPatch_Intersection             aFresh48(myIntersector);
+    const NCollection_List<IntSurf_PntOn2S> aPoints48(myListOfPnts);
+    occ::handle<IntTools_TopolTool>         aDom1 = new IntTools_TopolTool(myHS1),
+                                    aDom2         = new IntTools_TopolTool(myHS2);
+    {
+      const BRepClass3d_CutRules::Doing aDoing(BRepClass3d_CutRules::FaceSamples, 1);
+      myIntersector.Perform(myHS1, aDom1, myHS2, aDom2, TolArc, TolTang, myListOfPnts, isGeomInt);
+      aRecord48.NewLooks = BRepClass3d_CutRules::Doing::Looks();
+    }
+    aRecord48.NewDone();
+    if (aRecord48.NewLooks > 0)
+    {
+      const auto aLines = [](const IntPatch_Intersection& x) {
+        return x.IsDone() && !x.TangentFaces() ? x.NbLines() : -1;
+      };
+      const auto aSpots = [](const IntPatch_Intersection& x) {
+        return x.IsDone() && !x.TangentFaces() ? x.NbPnts() : -1;
+      };
+      if (BRepClass3d_CutRules::OldToo(aWay48))
+      {
+        IntPatch_Intersection             anOld(aFresh48);
+        NCollection_List<IntSurf_PntOn2S> anOldPoints(aPoints48);
+        {
+          const BRepClass3d_CutRules::Doing aDoing(BRepClass3d_CutRules::FaceSamples, 2);
+          anOld.Perform(myHS1, dom1, myHS2, dom2, TolArc, TolTang, anOldPoints, isGeomInt);
+          aRecord48.OldLooks = BRepClass3d_CutRules::Doing::Looks();
+        }
+        aRecord48.OldDone();
+        aRecord48.Say(aLines(myIntersector) == aLines(anOld)
+                        && aSpots(myIntersector) == aSpots(anOld),
+                      "faces of kind %d and %d: %d line(s), %d point(s) (before: %d, %d)",
+                      (int)aType1,
+                      (int)aType2,
+                      aLines(myIntersector),
+                      aSpots(myIntersector),
+                      aLines(anOld),
+                      aSpots(anOld));
+        if (!BRepClass3d_CutRules::UsesNew(aWay48))
+        {
+          myIntersector = anOld;
+          myListOfPnts  = anOldPoints;
+        }
+      }
+      else
+      {
+        aRecord48.Say(true,
+                      "faces of kind %d and %d: %d line(s), %d point(s)",
+                      (int)aType1,
+                      (int)aType2,
+                      aLines(myIntersector),
+                      aSpots(myIntersector));
+      }
+    }
+  }
+  else if (aF1.IsSame(aF2))
   {
     myIntersector.Perform(myHS1, dom1, TolArc, TolTang);
   }

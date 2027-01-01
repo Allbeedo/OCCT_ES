@@ -74,6 +74,10 @@
 #include <Message_Report.hxx>
 #include <algorithm>
 #include <IntTools_ReadingRules.hxx>
+#include <BRepClass3d_CutRules.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <deque>
+#include <utility>
 
 //
 static double AngleWithRef(const gp_Dir& theD1, const gp_Dir& theD2, const gp_Dir& theDRef);
@@ -1529,11 +1533,122 @@ bool BOPTools_AlgoTools::IsSplitToReverse(const TopoDS_Edge&                   t
   // Error code
   int anErr = 0;
   // Try a few sample points on the split edge until first valid found
+  // EngineeringStudio 0048 C4 (the owner's condition, 2027-01-01): the middle first, then the
+  // middles of the halves, of the quarters ... - 0 the same way, 1 the other way round, -1 no point
+  // told. WHY IT ENDS: at the first point that tells (nearly always the first), or once a piece is
+  // no longer than what joins the edges or the reading sees.
+  const int                    aWay48 = BRepClass3d_CutRules::Way(BRepClass3d_CutRules::Direction);
+  BRepClass3d_CutRules::Record aRecord48(BRepClass3d_CutRules::Direction);
+  int                          aNew48 = -1, aNewErr48 = 0;
+  const auto                   tell48 = [&](double aTm) -> int {
+    gp_Vec aVSpTgt, aVOrTgt;
+    double aTmOr;
+    if (!BOPTools_AlgoTools2D::EdgeTangent(theESp, aTm, aVSpTgt))
+    {
+      aNewErr48 = 2;
+      return -1;
+    }
+    if (!theContext->ProjectPointOnEdge(aCSp->Value(aTm), theEOr, aTmOr))
+    {
+      aNewErr48 = 3;
+      return -1;
+    }
+    if (!BOPTools_AlgoTools2D::EdgeTangent(theEOr, aTmOr, aVOrTgt))
+    {
+      aNewErr48 = 4;
+      return -1;
+    }
+    return aVSpTgt.Dot(aVOrTgt) < 0. ? 1 : 0;
+  };
+  double aLeast48 = 0.;
+  if (aWay48 != BRepClass3d_CutRules::Off)
+  {
+    const double aT48 =
+      std::max(std::max(BRep_Tool::Tolerance(theESp), BRep_Tool::Tolerance(theEOr)),
+               BRepClass3d_CutRules::P());
+    aLeast48 = GeomAdaptor_Curve(aCSp, f, l).Resolution(aT48);
+    std::deque<std::pair<double, double>> aPieces(1, std::make_pair(f, l));
+    while (aNew48 < 0 && !aPieces.empty())
+    {
+      const std::pair<double, double> p = aPieces.front();
+      aPieces.pop_front();
+      const double m = 0.5 * (p.first + p.second);
+      if (aRecord48.NewLooks > 0
+          && (p.second - p.first <= aLeast48 || m == p.first || m == p.second))
+      {
+        continue; // the middle of the whole always
+      }
+      ++aRecord48.NewLooks;
+      aNew48 = tell48(m);
+      aPieces.push_back(std::make_pair(p.first, m));
+      aPieces.push_back(std::make_pair(m, p.second));
+    }
+    aRecord48.NewDone();
+    if (!BRepClass3d_CutRules::OldToo(aWay48))
+    {
+      if (aNew48 >= 0 && aRecord48.NewLooks == 1)
+      {
+        aRecord48.Count(true);
+      }
+      else
+      {
+        aRecord48.Say(true,
+                      "a split edge against its original: %s, error %d",
+                      aNew48 < 0    ? "not told"
+                      : aNew48 == 1 ? "the other way round"
+                                    : "the same way",
+                      aNewErr48);
+      }
+      if (aNew48 >= 0)
+      {
+        return aNew48 == 1;
+      }
+      if (theError)
+      {
+        *theError = aNewErr48;
+      }
+      return false;
+    }
+  }
+  const auto said48 = [&](int theOld) -> int // both ways said; the one to be used
+  {
+    if (aWay48 == BRepClass3d_CutRules::Off)
+    {
+      return theOld;
+    }
+    aRecord48.OldDone();
+    const bool isSame = aNew48 == theOld;
+    if (isSame && aRecord48.NewLooks == 1)
+    {
+      aRecord48.Count(true); // told at the first look, as nearly always: no line of its own
+    }
+    else
+    {
+      const gp_Pnt p      = aCSp->Value(0.5 * (f + l));
+      const auto   aWords = [](int w) {
+        return w < 0 ? "not told" : w == 1 ? "the other way round" : "the same way";
+      };
+      aRecord48.Say(isSame,
+                    "a split edge round (%.4f, %.4f, %.4f) against its original: %s, error %d "
+                    "(before: %s); parameter %.4g to %.4g, pieces down to %.3g",
+                    p.X(),
+                    p.Y(),
+                    p.Z(),
+                    aWords(aNew48),
+                    aNewErr48,
+                    aWords(theOld),
+                    f,
+                    l,
+                    aLeast48);
+    }
+    return BRepClass3d_CutRules::UsesNew(aWay48) ? aNew48 : theOld;
+  };
   const int    aNbP = 11;
   const double aDT  = (l - f) / aNbP;
   for (int i = 1; i < aNbP; ++i)
   {
     const double aTm = f + i * aDT;
+    ++aRecord48.OldLooks;
     // Compute tangent vector on split edge
     gp_Vec aVSpTgt;
     if (!BOPTools_AlgoTools2D::EdgeTangent(theESp, aTm, aVSpTgt))
@@ -1565,10 +1680,20 @@ bool BOPTools_AlgoTools::IsSplitToReverse(const TopoDS_Edge&                   t
     }
 
     // Compute the Dot product
-    double aCos = aVSpTgt.Dot(aVOrTgt);
-    return (aCos < 0.);
+    double    aCos     = aVSpTgt.Dot(aVOrTgt);
+    const int anAnswer = said48(aCos < 0. ? 1 : 0);
+    if (anAnswer < 0 && theError)
+    {
+      *theError = aNewErr48;
+    }
+    return anAnswer == 1;
   }
 
+  const int anAnswer = said48(-1);
+  if (anAnswer >= 0)
+  {
+    return anAnswer == 1;
+  }
   if (theError)
   {
     *theError = anErr;

@@ -47,6 +47,7 @@
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_Map.hxx>
 #include <Precision.hxx>
+#include <BRepClass3d_CutRules.hxx>
 
 static TopAbs_ShapeEnum TypeToExplore(const int theDim);
 //
@@ -431,6 +432,9 @@ void BOPAlgo_BOP::fillPIConstants(const double theWhole, BOPAlgo_PISteps& theSte
 void BOPAlgo_BOP::PerformInternal1(const BOPAlgo_PaveFiller&    theFiller,
                                    const Message_ProgressRange& theRange)
 {
+  BRepClass3d_CutRules::Stages aStages48(
+    "building the cut"); // EngineeringStudio 0048: how long every stage takes (said only for a
+                         // drawing reading, in ES_DBG_CUT)
   myPaveFiller     = (BOPAlgo_PaveFiller*)&theFiller;
   myDS             = myPaveFiller->PDS();
   myContext        = myPaveFiller->Context();
@@ -446,6 +450,7 @@ void BOPAlgo_BOP::PerformInternal1(const BOPAlgo_PaveFiller&    theFiller,
   //
   // 2. Prepare
   Prepare();
+  aStages48.Done("prepared");
   if (HasErrors())
   {
     return;
@@ -499,6 +504,7 @@ void BOPAlgo_BOP::PerformInternal1(const BOPAlgo_PaveFiller&    theFiller,
   }
   //
   BuildResult(TopAbs_WIRE);
+  aStages48.Done("corners, edges, wires");
   if (HasErrors())
   {
     return;
@@ -512,6 +518,7 @@ void BOPAlgo_BOP::PerformInternal1(const BOPAlgo_PaveFiller&    theFiller,
   }
 
   BuildResult(TopAbs_FACE);
+  aStages48.Done("faces");
   if (HasErrors())
   {
     return;
@@ -525,6 +532,7 @@ void BOPAlgo_BOP::PerformInternal1(const BOPAlgo_PaveFiller&    theFiller,
   }
   //
   BuildResult(TopAbs_SHELL);
+  aStages48.Done("shells");
   if (HasErrors())
   {
     return;
@@ -538,6 +546,7 @@ void BOPAlgo_BOP::PerformInternal1(const BOPAlgo_PaveFiller&    theFiller,
   }
   //
   BuildResult(TopAbs_SOLID);
+  aStages48.Done("solids");
   if (HasErrors())
   {
     return;
@@ -564,6 +573,7 @@ void BOPAlgo_BOP::PerformInternal1(const BOPAlgo_PaveFiller&    theFiller,
   }
   //
   BuildResult(TopAbs_COMPOUND);
+  aStages48.Done("compounds");
   if (HasErrors())
   {
     return;
@@ -571,6 +581,7 @@ void BOPAlgo_BOP::PerformInternal1(const BOPAlgo_PaveFiller&    theFiller,
   //
   // 4.BuildShape;
   BuildShape(aPS.Next(aSteps.GetStep(PIOperation_BuildShape)));
+  aStages48.Done("the result put together");
   if (HasErrors())
   {
     return;
@@ -578,6 +589,7 @@ void BOPAlgo_BOP::PerformInternal1(const BOPAlgo_PaveFiller&    theFiller,
   //
   // 5.History
   PrepareHistory(aPS.Next(aSteps.GetStep(PIOperation_FillHistory)));
+  aStages48.Done("history");
   if (HasErrors())
   {
     return;
@@ -585,6 +597,7 @@ void BOPAlgo_BOP::PerformInternal1(const BOPAlgo_PaveFiller&    theFiller,
   //
   // 6 Post-treatment
   PostTreat(aPS.Next(aSteps.GetStep(PIOperation_PostTreat)));
+  aStages48.Done("checked and corrected");
 }
 
 //=================================================================================================

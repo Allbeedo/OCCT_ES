@@ -29,7 +29,7 @@ const char* const THE_NAMES[10] = {"",
                                    "moved off a border",
                                    "edges narrowed down to their meeting"};
 
-thread_local IntTools_ReadingRules::Value tValue = {0., 0, {0., 0}};
+thread_local IntTools_ReadingRules::Value tValue = {0., 0, {0., 0}, {0., 0}};
 
 double now()
 {
@@ -118,6 +118,7 @@ IntTools_ReadingRules::Value IntTools_ReadingRules::Current()
 {
   Value aValue = tValue;
   aValue.Solid = BRepClass3d_ReadingRules::Current();
+  aValue.Cut   = BRepClass3d_CutRules::Current();
   return aValue;
 }
 
@@ -126,12 +127,14 @@ IntTools_ReadingRules::Here::Here(const Value& theValue)
 {
   tValue = theValue;
   BRepClass3d_ReadingRules::Set(theValue.Solid);
+  BRepClass3d_CutRules::Set(theValue.Cut);
 }
 
 IntTools_ReadingRules::Here::~Here()
 {
   tValue = myBefore;
   BRepClass3d_ReadingRules::Set(myBefore.Solid);
+  BRepClass3d_CutRules::Set(myBefore.Cut);
 }
 
 int IntTools_ReadingRules::Way(int theRule)
