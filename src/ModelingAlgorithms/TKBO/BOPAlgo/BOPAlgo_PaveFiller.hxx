@@ -35,6 +35,8 @@
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_Map.hxx>
 #include <BOPDS_Pair.hxx>
+#include <NCollection_DataMap.hxx>
+#include <NCollection_List.hxx>
 #include <NCollection_DynamicArray.hxx>
 #include <BOPDS_Curve.hxx>
 #include <BOPTools_BoxTree.hxx>
@@ -635,14 +637,19 @@ protected: //! Analyzing Progress steps
 
 protected: //! Fields
   NCollection_List<TopoDS_Shape> myArguments;
-  BOPDS_DS*                      myDS;
-  BOPDS_Iterator*                myIterator;
-  occ::handle<IntTools_Context>  myContext;
-  BOPAlgo_SectionAttribute       mySectionAttribute;
-  bool                           myNonDestructive;
-  bool                           myIsPrimary;
-  bool                           myAvoidBuildPCurve;
-  BOPAlgo_GlueEnum               myGlue;
+  //! The interferences that made a new vertex, by the shape on their first side (GetStickVertices):
+  //! each entry is its place in the order VV, VE, EE, VF, EF. Built again when one of those lists
+  //! has grown.
+  NCollection_DataMap<int, NCollection_List<int>> myStickIndex;
+  int                                             myStickIndexSizes[5] = {-1, -1, -1, -1, -1};
+  BOPDS_DS*                                       myDS;
+  BOPDS_Iterator*                                 myIterator;
+  occ::handle<IntTools_Context>                   myContext;
+  BOPAlgo_SectionAttribute                        mySectionAttribute;
+  bool                                            myNonDestructive;
+  bool                                            myIsPrimary;
+  bool                                            myAvoidBuildPCurve;
+  BOPAlgo_GlueEnum                                myGlue;
 
   // clang-format off
   BOPAlgo_DataMapOfIntegerMapOfPaveBlock myFPBDone; //!< Fence map of intersected faces and pave blocks
