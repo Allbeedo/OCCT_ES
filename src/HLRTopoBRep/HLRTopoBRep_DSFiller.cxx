@@ -142,6 +142,33 @@ void  HLRTopoBRep_DSFiller::Insert (const TopoDS_Shape& S,
   ProcessEdges(DS);
 }
 
+// 0029: with the flag set on this thread (our drawing reading only), an edge whose tangent makes the same angle with the view all along it (a straight
+// line, one seen as a point too, a circle seen along its axis) has no place where its projection turns back: nothing is refined. Without the flag as
+// before: every one of its 199 inner samples counts as a least and is refined in 80 steps — refused at its end, or on an edge seen as a point cut there.
+#include <Standard_Macro.hxx>
+#include <chrono>
+#include <cmath>
+namespace
+{
+  thread_local bool   foldsSkip = false;
+  thread_local long   foldsAsked = 0, foldsSkipped = 0, foldsRefined = 0;
+  thread_local double foldsSeconds = 0;
+  struct FoldsTimer
+  {
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    ~FoldsTimer() { foldsSeconds += std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count(); }
+  };
+}
+extern "C" Standard_EXPORT void HLRTopoBRep_SetSkipConstantFolds (int theIsOn)
+{
+  foldsSkip = theIsOn != 0;
+  if (foldsSkip) { foldsAsked = foldsSkipped = foldsRefined = 0; foldsSeconds = 0; }
+}
+extern "C" Standard_EXPORT void HLRTopoBRep_FoldsCounted (long* theCounts, double* theSeconds)
+{
+  theCounts[0] = foldsAsked; theCounts[1] = foldsSkipped; theCounts[2] = foldsRefined; *theSeconds = foldsSeconds;
+}
+
 //=======================================================================
 //function : foldsOf
 //purpose  : the points inside an edge where its tangent runs along the view
@@ -165,14 +192,23 @@ static std::vector<Contap_Point> foldsOf (const TopoDS_Edge& E, const gp_Vec& D)
     return m < 1e-12 ? 1.0 : v.Crossed (d).Magnitude() / m;
   };
   const int n = 200;
+  const FoldsTimer timer;   // 0029
+  foldsAsked++;
   std::vector<Standard_Real> t (n + 1), f (n + 1);
   for (int k = 0; k <= n; k++) { t[k] = a0 + (a1 - a0) * k / n; f[k] = across (t[k]); }
+  if (foldsSkip)   // 0029: the same angle at every sample (0 too: an edge seen as a point turns back nowhere)
+  {
+    Standard_Real least = f[0], most = f[0];
+    for (int k = 1; k <= n; k++) { least = Min (least, f[k]); most = Max (most, f[k]); }
+    if (most - least <= 1e-9) { foldsSkipped++; return found; }
+  }
   TopoDS_Vertex VF, VL;
   TopExp::Vertices (E, VF, VL);
   for (int k = 1; k < n; k++)
   {
     if (!(f[k] <= f[k - 1] && f[k] <= f[k + 1])) continue;
     Standard_Real lo = t[k - 1], hi = t[k + 1];
+    foldsRefined++;   // 0029
     for (int it = 0; it < 80; it++)
     {
       const Standard_Real m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
