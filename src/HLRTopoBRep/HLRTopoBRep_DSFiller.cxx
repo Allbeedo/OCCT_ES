@@ -22,6 +22,9 @@
 #include <BRep_TEdge.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepApprox_Approx.hxx>
+#include <Contap_TFunction.hxx>
+#include <Geom_Curve.hxx>
+#include <vector>
 #include <BRepApprox_ApproxLine.hxx>
 #include <BRepExtrema_ExtPC.hxx>
 #include <BRepTopAdaptor_HVertex.hxx>
@@ -140,6 +143,54 @@ void  HLRTopoBRep_DSFiller::Insert (const TopoDS_Shape& S,
 }
 
 //=======================================================================
+//function : foldsOf
+//purpose  : the points inside an edge where its tangent runs along the view
+//           direction D — where its projection turns back — found from 200
+//           samples of the tangent's part across the view, each local
+//           least refined by a ternary search and taken under 1e-6
+//=======================================================================
+static std::vector<Contap_Point> foldsOf (const TopoDS_Edge& E, const gp_Vec& D)
+{
+  std::vector<Contap_Point> found;
+  Standard_Real a0, a1;
+  Handle(Geom_Curve) C = BRep_Tool::Curve(E, a0, a1);
+  if (C.IsNull() || D.SquareMagnitude() < 1e-24) return found;
+  const gp_Vec d = gp_Vec (gp_Dir (D));
+  auto across = [&] (Standard_Real t)
+  {
+    gp_Pnt p;
+    gp_Vec v;
+    C->D1 (t, p, v);
+    const Standard_Real m = v.Magnitude();
+    return m < 1e-12 ? 1.0 : v.Crossed (d).Magnitude() / m;
+  };
+  const int n = 200;
+  std::vector<Standard_Real> t (n + 1), f (n + 1);
+  for (int k = 0; k <= n; k++) { t[k] = a0 + (a1 - a0) * k / n; f[k] = across (t[k]); }
+  TopoDS_Vertex VF, VL;
+  TopExp::Vertices (E, VF, VL);
+  for (int k = 1; k < n; k++)
+  {
+    if (!(f[k] <= f[k - 1] && f[k] <= f[k + 1])) continue;
+    Standard_Real lo = t[k - 1], hi = t[k + 1];
+    for (int it = 0; it < 80; it++)
+    {
+      const Standard_Real m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+      if (across (m1) < across (m2)) hi = m2; else lo = m1;
+    }
+    const Standard_Real tf = (lo + hi) / 2;
+    if (across (tf) > 1e-6) continue;
+    const gp_Pnt P = C->Value (tf);
+    if ((!VF.IsNull() && P.IsEqual (BRep_Tool::Pnt (VF), BRep_Tool::Tolerance (VF))) ||
+        (!VL.IsNull() && P.IsEqual (BRep_Tool::Pnt (VL), BRep_Tool::Tolerance (VL)))) continue;
+    Contap_Point cp (P, 0., 0.);
+    cp.SetParameter (tf);
+    found.push_back (cp);
+  }
+  return found;
+}
+
+//=======================================================================
 //function : InsertFace
 //purpose  : private, insert the outlines of a face
 //=======================================================================
@@ -196,6 +247,12 @@ void  HLRTopoBRep_DSFiller::InsertFace (const Standard_Integer /*FI*/,
           }
         }
       }
+      // an outline on the restriction (the whole edge, seen edge-on) is cut where its projection turns back, as the boundary edges
+      // its contours meet are cut at Contap's points, so that each piece is oriented on its own (OrientOutLine takes one
+      // orientation for the whole edge from its middle: an edge-on circle's front half got its back half's, and showed through)
+      if (FO.SurfaceFunction().FunctionType() == Contap_ContourStd || FO.SurfaceFunction().FunctionType() == Contap_DraftStd)
+        for (const Contap_Point& fold : foldsOf (E, gp_Vec (FO.SurfaceFunction().Direction())))
+          InsertVertex (fold, tol, E, DS);
     }
     else
     {
