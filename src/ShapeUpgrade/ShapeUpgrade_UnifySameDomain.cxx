@@ -3706,7 +3706,10 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(const TopoDS_Shape& theInpShape
             for (; itl.More(); itl.Next())
             {
               TopoDS_Edge anEdge = TopoDS::Edge(itl.Value());
-              if (anEdge.IsSame(EndEdges[ii]))
+              // An edge already in this wire (taken from <InternalEdges>) is never taken again: two internal edges closing a loop
+              // between the same two vertices were taken back and forth by the wire's two ends without end, the wire growing until
+              // memory ran out.
+              if (anEdge.IsSame(EndEdges[ii]) || !InternalEdges.Contains(anEdge))
                 continue;
               found = Standard_True;
               InternalEdges.RemoveKey(anEdge);
