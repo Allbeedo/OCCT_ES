@@ -37,6 +37,8 @@
 
 #include <Adaptor2d_Curve2d.hxx>
 #include <AppBlend_Approx.hxx>
+#include <BRepClass3d_ReadingRules.hxx>   // EngineeringStudio 0040
+void ChFi3d_LogCornerWalk (const char* theFormat, ...);   // EngineeringStudio 0040, in ChFi3d_Builder_1.cxx
 #include <Blend_FuncInv.hxx>
 #include <Bnd_Box2d.hxx>
 #include <BndLib_Add2dCurve.hxx>
@@ -1859,6 +1861,10 @@ void  ChFi3d_Builder::PerformMoreThreeCorner(const Standard_Integer Jndex,
       indfin=icplus;
       trouve=Standard_False;
       ii=icplus;
+      // EngineeringStudio 0040 (the owner, 2026-12-30: "this should work on some simple condition"), only for a drawing reading. CONDITION: the walk is not yet back at the edge
+      // it began with. WHY THIS ENDS: it goes on by one edge each time, so after the corner's own number of edges it is back; then every edge there is smooth, the one looked
+      // for does not exist, and the corner is refused. While one exists it is found on the first way round, as before. No time and no fixed count is asked.
+      const bool byRule40 = BRepClass3d_ReadingRules::Way (6) != BRepClass3d_ReadingRules::Off;
       while (!trouve) { 
         if (!regul.Value(ii)) { 
 	  indfin=ii;
@@ -1866,7 +1872,16 @@ void  ChFi3d_Builder::PerformMoreThreeCorner(const Standard_Integer Jndex,
         }
         if (ii==nedge-1) ii=0;
         else ii++;
+        if (byRule40 && !trouve && ii == icplus)
+        {
+          ChFi3d_LogCornerWalk ("C6 the edge that ends the smooth ones after edge %d of %d at the corner (%.6g, %.6g, %.6g): CONDITION, not yet back at the first: NO - all of them are smooth; the corner is refused",
+            ic, nedge, BRep_Tool::Pnt (V1).X(), BRep_Tool::Pnt (V1).Y(), BRep_Tool::Pnt (V1).Z());
+          throw Standard_Failure ("ChFi3d_Builder : every edge of a corner is smooth");
+        }
       } 
+      if (byRule40)
+        ChFi3d_LogCornerWalk ("C6 the edge that ends the smooth ones after edge %d of %d at the corner (%.6g, %.6g, %.6g): CONDITION, not yet back at the first: YES - edge %d",
+          ic, nedge, BRep_Tool::Pnt (V1).X(), BRep_Tool::Pnt (V1).Y(), BRep_Tool::Pnt (V1).Z(), indfin);
       Indices(nedge,indfin,indfinplus,indfinmoins);
       if (!sharp.Value(icmoins)){
 	if( jf.Value(icmoins)==1)
