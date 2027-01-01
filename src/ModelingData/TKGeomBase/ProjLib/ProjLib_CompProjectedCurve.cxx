@@ -730,7 +730,16 @@ void ProjLib_CompProjectedCurve::Init()
   // and, on the other hand, it is sufficiently large to avoid too close solutions.
   const double MinStep = 0.01 * (LastU - FirstU), MaxStep = 0.1 * (LastU - FirstU);
   SearchStep = 10 * MinStep;
-  Step       = SearchStep;
+  // EngineeringStudio (native/occt-patches/0023): a walk that fails at the curve's end again and
+  // again never leaves when the step clamped back to the end comes out of rounding a hair off the
+  // step before halving (a 2.48e11-long curve: std::abs(Step - SaveStep) about 3e-5 > PConfusion,
+  // d9c43f67's fillet 35). Failed tries at t == LastU since the last good point are counted; past
+  // the most halvings a step can honestly need from MaxStep down to GlobalMinStep, plus 2, the step
+  // is set to GlobalMinStep — OCCT's own way out of the walk.
+  const int aMaxFailsAtEnd =
+    MaxStep > GlobalMinStep ? (int)std::ceil(std::log2(MaxStep / GlobalMinStep)) + 2 : 2;
+  int aFailsAtEnd = 0;
+  Step            = SearchStep;
 
   gp_Pnt2d           aLowBorder(mySurface->FirstUParameter(), mySurface->FirstVParameter());
   gp_Pnt2d           aUppBorder(mySurface->LastUParameter(), mySurface->LastVParameter());
@@ -770,29 +779,31 @@ void ProjLib_CompProjectedCurve::Init()
   long         aProjOuter = 0, aProjSearch = 0, aProjWalk = 0, aProjWalkFailed = 0;
   if (FILE* f = projLog())
   {
-    std::fprintf(f,
-                 "%.3f Init #%ld starts: curve type %d [%.15g, %.15g], surface type %d U [%.15g, "
-                 "%.15g] V [%.15g, %.15g], tol U %.3g V %.3g, max dist %.3g, MinStep %.6g, MaxStep "
-                 "%.6g, SearchStep %.6g, GlobalMinStep %.3g, %d extrema (parallel %d)\n",
-                 projNow(),
-                 aProjId,
-                 (int)myCurve->GetType(),
-                 FirstU,
-                 LastU,
-                 (int)mySurface->GetType(),
-                 aLowBorder.X(),
-                 aUppBorder.X(),
-                 aLowBorder.Y(),
-                 aUppBorder.Y(),
-                 myTolU,
-                 myTolV,
-                 myMaxDist,
-                 MinStep,
-                 MaxStep,
-                 SearchStep,
-                 GlobalMinStep,
-                 Nend,
-                 CExt.IsDone() ? (CExt.IsParallel() ? 1 : 0) : -1);
+    std::fprintf(
+      f,
+      "%.3f Init #%ld (end failure limit %d) starts: curve type %d [%.15g, %.15g], surface type %d "
+      "U [%.15g, %.15g] V [%.15g, %.15g], tol U %.3g V %.3g, max dist %.3g, MinStep %.6g, MaxStep "
+      "%.6g, SearchStep %.6g, GlobalMinStep %.3g, %d extrema (parallel %d)\n",
+      projNow(),
+      aProjId,
+      (int)aMaxFailsAtEnd,
+      (int)myCurve->GetType(),
+      FirstU,
+      LastU,
+      (int)mySurface->GetType(),
+      aLowBorder.X(),
+      aUppBorder.X(),
+      aLowBorder.Y(),
+      aUppBorder.Y(),
+      myTolU,
+      myTolV,
+      myMaxDist,
+      MinStep,
+      MaxStep,
+      SearchStep,
+      GlobalMinStep,
+      Nend,
+      CExt.IsDone() ? (CExt.IsParallel() ? 1 : 0) : -1);
     std::fflush(f);
   }
   bool   new_part;
@@ -1106,18 +1117,48 @@ void ProjLib_CompProjectedCurve::Init()
           }
           limitStep(Triple.X(), t, Step);
           new_part = false;
+          aFailsAtEnd = 0; // 0023: back to the search
         }
         else
         {
           // decrease step
+          const bool aFailedAtEnd =
+            (t == LastU); // 0023: exact, t was set by the assignment t = LastU
+          if (aFailedAtEnd)
+          {
+            ++aFailsAtEnd;
+          }
           double SaveStep = Step;
           Step /= 2.;
           t = Triple.X() + Step;
           if (t > (LastU - MinStep / 4))
           {
-            Step = Step + LastU - t;
-            if (std::abs(Step - SaveStep) <= Precision::PConfusion())
+            Step                  = Step + LastU - t;
+            const bool aOursFires = aFailsAtEnd > aMaxFailsAtEnd;
+            const bool aOcctFires = std::abs(Step - SaveStep) <= Precision::PConfusion();
+            if (aOursFires || aOcctFires)
             {
+              if (FILE* f = projLog())
+              {
+                std::fprintf(f,
+                             "%.3f Init #%ld walk round %ld: the step set to GlobalMinStep by %s: "
+                             "%d failed tr%s at the end (limit %d), t %.15g, from Triple t %.15g, "
+                             "step clamped %.17g, before halving %.17g, differ %.3g\n",
+                             projNow(),
+                             aProjId,
+                             aProjWalk,
+                             aOcctFires ? (aOursFires ? "both" : "OCCT's guard")
+                                        : "0023's count of failures at the end",
+                             (int)aFailsAtEnd,
+                             aFailsAtEnd == 1 ? "y" : "ies",
+                             (int)aMaxFailsAtEnd,
+                             t,
+                             Triple.X(),
+                             Step,
+                             SaveStep,
+                             std::abs(Step - SaveStep));
+                std::fflush(f);
+              }
               Step = GlobalMinStep; // to avoid looping
             }
             t = LastU;
@@ -1127,9 +1168,10 @@ void ProjLib_CompProjectedCurve::Init()
       // Go further
       else
       {
-        prevTriple = Triple;
-        prevStep   = Step;
-        Triple     = gp_Pnt(t, aPrjPS.Solution().X(), aPrjPS.Solution().Y());
+        aFailsAtEnd = 0; // 0023: a good point
+        prevTriple  = Triple;
+        prevStep    = Step;
+        Triple      = gp_Pnt(t, aPrjPS.Solution().X(), aPrjPS.Solution().Y());
 
         // Check for possible local traps.
         UpdateTripleByTrapCriteria(Triple);
