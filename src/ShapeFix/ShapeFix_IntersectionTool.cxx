@@ -46,6 +46,27 @@
 #include <TopoDS_Wire.hxx>
 #include <TopTools_SequenceOfShape.hxx>
 
+// EngineeringStudio DEBUG (native/occt-patches/0025): with ES_DBG_SHAPEFIX=<file>, a log of FixIntersectingWires — its start (the face,
+// its wires), every time a pair of edges whose ranges were cut is intersected again (`num2--`, not counted by NbModif): the pair, the repeat,
+// both edges' ranges and the overlap found; the first 300 lines, then every 100 000th; and its end. Nothing it logs changes what is computed.
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <sys/syscall.h>
+#include <unistd.h>
+namespace
+{
+  FILE* sfLog()
+  {
+    static FILE* f = [] { const char* p = std::getenv("ES_DBG_SHAPEFIX"); return p != nullptr && *p != 0 ? std::fopen(p, "a") : (FILE*)nullptr; }();
+    return f;
+  }
+  double sfNow() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+  bool sfWorth(long n) { return n <= 300 || n % 100000 == 0; }
+  long sfTid() { return (long)syscall(SYS_gettid); }
+  long sfCalls = 0;
+}
+
 //gka 06.09.04 BUG 6555 shape is modified always independently either intersection was fixed or not 
 //=======================================================================
 //function : ShapeFix_IntersectionTool
@@ -1475,6 +1496,17 @@ Standard_Boolean ShapeFix_IntersectionTool::FixIntersectingWires
     SeqWir.Append(wire);
   }
   if(SeqWir.Length()<2) return Standard_False;//gka 06.09.04
+  // 0025 (debug): this call's start; the repeats counted below
+  const long aSfCall = ++sfCalls;
+  const double aSfStart = sfNow();
+  long aSfRepeats = 0, aSfSame = 0;
+  Standard_Integer aSfLast[4] = {0, 0, 0, 0};
+  if (FILE* f = sfLog())
+  {
+    std::fprintf(f, "%.3f pid %ld tid %ld FixIntersectingWires call %ld starts: face %p, %d wire(s)\n", aSfStart, (long)getpid(), sfTid(), aSfCall,
+      (const void*)face.TShape().get(), SeqWir.Length());
+    std::fflush(f);
+  }
 
   Standard_Real MaxTolVert=0.0;
   for(TopExp_Explorer exp(SF,TopAbs_VERTEX); exp.More(); exp.Next()) { 
@@ -1728,6 +1760,18 @@ Standard_Boolean ShapeFix_IntersectionTool::FixIntersectingWires
                 }
 
                 if( IsModified1 || IsModified2 ) {
+                  // 0025 (debug): the pair intersected again — how often, in a row for the same pair, with the ranges and the overlap
+                  ++aSfRepeats;
+                  if (aSfLast[0] == n1 && aSfLast[1] == n2 && aSfLast[2] == num1 && aSfLast[3] == num2) ++aSfSame;
+                  else { aSfSame = 1; aSfLast[0] = n1; aSfLast[1] = n2; aSfLast[2] = num1; aSfLast[3] = num2; }
+                  if (FILE* f = sfLog(); f != nullptr && (sfWorth(aSfRepeats) || sfWorth(aSfSame)))
+                  {
+                    std::fprintf(f, "%.3f pid %ld tid %ld FixIntersectingWires call %ld: again %ld (this pair %ld in a row): wires %d,%d edges %d,%d (of %d,%d), NbModif %d, "
+                      "modified %d,%d, edge1 [%.17g, %.17g] overlap [%.17g, %.17g], edge2 [%.17g, %.17g] overlap [%.17g, %.17g], tolint %.6g, %.3f s in\n",
+                      sfNow(), (long)getpid(), sfTid(), aSfCall, aSfRepeats, aSfSame, n1, n2, num1, num2, sewd1->NbEdges(), sewd2->NbEdges(), NbModif,
+                      (int)IsModified1, (int)IsModified2, a1, b1, p11, p12, a2, b2, p21, p22, tolint, sfNow() - aSfStart);
+                    std::fflush(f);
+                  }
                   //necessary to make intersect with the same pair of the edges once again with modified ranges
                   num2--;
                   hasModifWire = Standard_True; //gka 06.09.04
@@ -1980,6 +2024,12 @@ Standard_Boolean ShapeFix_IntersectionTool::FixIntersectingWires
     newface.Orientation(ori);
     myContext->Replace(face,newface);
     face = newface;
+  }
+  if (FILE* f = sfLog())   // 0025 (debug): this call's end
+  {
+    std::fprintf(f, "%.3f pid %ld tid %ld FixIntersectingWires call %ld ends: done %d, %ld pair(s) intersected again, after %.3f s\n", sfNow(), (long)getpid(), sfTid(),
+      aSfCall, (int)isDone, aSfRepeats, sfNow() - aSfStart);
+    std::fflush(f);
   }
   return isDone;
 }
