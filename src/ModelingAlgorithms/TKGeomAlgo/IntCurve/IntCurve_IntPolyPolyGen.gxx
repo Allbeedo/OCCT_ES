@@ -49,10 +49,46 @@
 #include <Precision.hxx>
 
 //======================================================================
-
 #define NBITER_MAX_POLYGON 10
 #define TOL_CONF_MINI 0.0000000001
 #define TOL_MINI 0.0000000001
+// EngineeringStudio DEBUG (native/occt-patches/0027): with ES_DBG_INTPOLY=<file>, a log of this
+// intersector's calls to itself. Two curves that run along each other within tolerance (a tangent
+// zone) are sampled finer and intersected again on that zone. Per pair of curves (one outer
+// Perform): how many calls it made, how deep, the points sampled, the time, and how many calls got
+// a zone no smaller than the one before; a pair with 4 calls or more also with its first 40 calls:
+// level, both curves' ranges before and after, the samples, deflections and tolerances. Logs only.
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+
+namespace
+{
+std::FILE* ipFile()
+{
+  static std::FILE* f = [] {
+    const char* p = std::getenv("ES_DBG_INTPOLY");
+    return p != nullptr && *p != 0 ? std::fopen(p, "a") : (std::FILE*)nullptr;
+  }();
+  return f;
+}
+
+struct IpPair
+{
+  long calls = 0, again = 0, same = 0, full = 0, zones = 0, atLimit = 0, perLevel[12] = {},
+       samePerLevel[12]                         = {};
+  double                                points  = 0;
+  int                                   deepest = 0, lines = 0;
+  char                                  text[40][420];
+  std::chrono::steady_clock::time_point start;
+};
+
+IpPair& ipPair()
+{
+  static thread_local IpPair p;
+  return p;
+}
+} // namespace
 
 namespace
 {
@@ -170,7 +206,61 @@ void IntCurve_IntPolyPolyGen::Perform(const TheCurve&        C1,
   double DV      = D2.LastParameter() - D2.FirstParameter();
   double Tl      = (TheTol < TOL_MINI) ? TOL_MINI : TheTol;
   double TlConf  = (TheTolConf < TOL_CONF_MINI) ? TOL_CONF_MINI : TheTolConf;
+  if (ipFile() != nullptr)
+  {
+    ipPair()       = IpPair();
+    ipPair().start = std::chrono::steady_clock::now();
+  } // 0027 (debug)
   Perform(C1, D1, C2, D2, TlConf, Tl, 0, DU, DV);
+  if (std::FILE* f = ipFile()) // 0027 (debug)
+  {
+    IpPair&      q = ipPair();
+    const double ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - q.start).count();
+    static thread_local long aPairNo = 0;
+    ++aPairNo;
+    if (q.calls >= 4 || ms >= 5)
+    {
+      std::fprintf(f,
+                   "pair %ld curve1 [%.12g, %.12g] curve2 [%.12g, %.12g] TolConf %.3g Tol %.3g: "
+                   "%ld call(s), deepest level %d, %.0f points sampled, %.3f ms; "
+                   "%ld call(s) to itself, %ld on a zone no smaller, %ld zone(s) seen, %ld at the "
+                   "level limit, %ld full search(es); %d point(s) %d segment(s); calls per level",
+                   aPairNo,
+                   D1.FirstParameter(),
+                   D1.LastParameter(),
+                   D2.FirstParameter(),
+                   D2.LastParameter(),
+                   TlConf,
+                   Tl,
+                   q.calls,
+                   q.deepest,
+                   q.points,
+                   ms,
+                   q.again,
+                   q.same,
+                   q.zones,
+                   q.atLimit,
+                   q.full,
+                   (int)this->NbPoints(),
+                   (int)this->NbSegments());
+      for (int k = 0; k <= q.deepest && k < 12; k++)
+      {
+        std::fprintf(f, " %ld(%ld)", q.perLevel[k], q.samePerLevel[k]);
+      }
+      std::fprintf(f, "\n");
+      for (int k = 0; k < q.lines; k++)
+      {
+        std::fprintf(f, "%s\n", q.text[k]);
+      }
+      std::fflush(f);
+    }
+    else if (aPairNo % 100000 == 0)
+    {
+      std::fprintf(f, "%ld pairs so far\n", aPairNo);
+      std::fflush(f);
+    }
+  }
   //----------------------------------------------------------------------
   //-- Processing of end points
   //----------------------------------------------------------------------
@@ -1167,6 +1257,40 @@ void IntCurve_IntPolyPolyGen::Perform(const TheCurve&        C1,
     }
   }
 
+  if (ipFile() != nullptr) // 0027 (debug)
+  {
+    IpPair& q = ipPair();
+    q.calls++;
+    q.points += nbsamplesOnC1 + nbsamplesOnC2;
+    if (NbIter > q.deepest)
+    {
+      q.deepest = NbIter;
+    }
+    if (NbIter < 12)
+    {
+      q.perLevel[NbIter]++;
+    }
+    if (q.lines < 40)
+    {
+      std::snprintf(q.text[q.lines++],
+                    420,
+                    "  call %ld level %d: curve1 [%.12g, %.12g] %d samples, deflection %.3g; "
+                    "curve2 [%.12g, %.12g] %d samples, deflection %.3g; TolConf %.3g Tol %.3g",
+                    q.calls,
+                    (int)NbIter,
+                    D1.FirstParameter(),
+                    D1.LastParameter(),
+                    (int)nbsamplesOnC1,
+                    aPoly1->DeflectionOverEstimation(),
+                    D2.FirstParameter(),
+                    D2.LastParameter(),
+                    (int)nbsamplesOnC2,
+                    aPoly2->DeflectionOverEstimation(),
+                    TolConf,
+                    Tol);
+    }
+  }
+
   //----------------------------------------------------------------------
   //-- if the deflection less then the Tolerance of Confusion
   //-- Then the deflection of the polygon is set in TolConf
@@ -1213,6 +1337,10 @@ void IntCurve_IntPolyPolyGen::Perform(const TheCurve&        C1,
       aPoly2 = new IntCurve_ThePolygon2d(C2, nbsamplesOnC2, D2, Tol);
     }
 
+    if (ipFile() != nullptr)
+    {
+      ipPair().full++; // 0027 (debug)
+    }
     findIntersect(C1, D1, C2, D2, TolConf, Tol, NbIter, DeltaU, DeltaV, *aPoly1, *aPoly2, true);
   }
 
@@ -1359,6 +1487,14 @@ bool IntCurve_IntPolyPolyGen::findIntersect(const TheCurve&              C1,
   int Nbtz = InterPP.NbTangentZones();
   for (int tz = 1; tz <= Nbtz; tz++)
   {
+    if (ipFile() != nullptr)
+    {
+      ipPair().zones++;
+      if (NbIter >= NBITER_MAX_POLYGON)
+      {
+        ipPair().atLimit++;
+      }
+    } // 0027 (debug)
     int NbPnts = InterPP.ZoneValue(tz).NumberOfPoints();
     //====================================================================
     //== Find the first and the last point in the tangency zone.
@@ -1461,6 +1597,44 @@ bool IntCurve_IntPolyPolyGen::findIntersect(const TheCurve&              C1,
       //-- thePoly1(2) are not deleted,
       //-- finally they are destroyed.
       //-- !! No untimely return !!
+      if (ipFile() != nullptr) // 0027 (debug): is the zone smaller than the range it was found on?
+      {
+        IpPair&      q     = ipPair();
+        const double aWas1 = D1.LastParameter() - D1.FirstParameter(),
+                     aNow1 = ParamSupOnCurve1 - ParamInfOnCurve1;
+        const double aWas2 = D2.LastParameter() - D2.FirstParameter(),
+                     aNow2 = ParamSupOnCurve2 - ParamInfOnCurve2;
+        const bool isSame  = aNow1 >= 0.999 * aWas1 && aNow2 >= 0.999 * aWas2;
+        q.again++;
+        if (isSame)
+        {
+          q.same++;
+        }
+        if (NbIter + 1 < 12 && isSame)
+        {
+          q.samePerLevel[NbIter + 1]++;
+        }
+        if (q.lines < 40)
+        {
+          std::snprintf(q.text[q.lines++],
+                        420,
+                        "    zone %d of %d at level %d: curve1 %.6g -> %.6g (%.1f %%), curve2 %.6g "
+                        "-> %.6g (%.1f %%)%s; deflections %.3g, %.3g over %.3g -> again",
+                        (int)tz,
+                        (int)Nbtz,
+                        (int)NbIter,
+                        aWas1,
+                        aNow1,
+                        aWas1 > 0 ? 100 * aNow1 / aWas1 : 0.0,
+                        aWas2,
+                        aNow2,
+                        aWas2 > 0 ? 100 * aNow2 / aWas2 : 0.0,
+                        isSame ? " NO SMALLER" : "",
+                        thePoly1.DeflectionOverEstimation(),
+                        thePoly2.DeflectionOverEstimation(),
+                        TolConf);
+        }
+      }
       Perform(C1, RecursD1, C2, RecursD2, Tol, TolConf, NbIter + 1, DeltaU, DeltaV);
     }
     else
