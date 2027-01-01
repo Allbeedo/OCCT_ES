@@ -971,6 +971,10 @@ Standard_Boolean IntCurve_IntPolyPolyGen::findIntersect(
   gp_Vec2d Tan1,Tan2,Norm1,Norm2;
   gp_Pnt2d P1,P2;
   Intf_InterferencePolygon2d InterPP(thePoly1,thePoly2);  
+#ifdef INTCURVE_STOP_SAME_ZONE   // 0028
+  const Standard_Real aSzDeflection = Max(thePoly1.DeflectionOverEstimation(), thePoly2.DeflectionOverEstimation());
+  if (NbIter < 16) szDeflection[NbIter] = aSzDeflection;
+#endif
   IntCurve_ExactIntersectionPoint  EIP(C1,C2,TolConf);
   Standard_Real U = 0., V = 0.;
   Standard_Boolean AnErrorOccurred = Standard_False;
@@ -1133,9 +1137,28 @@ Standard_Boolean IntCurve_IntPolyPolyGen::findIntersect(
       Standard_Real qwerty=PolyVInf; PolyVInf=PolyVSup; PolyVSup=qwerty;
     }
 
+    Standard_Boolean isSzStop = Standard_False;
+#ifdef INTCURVE_STOP_SAME_ZONE
+    // 0028: the same stretch again (both curves, to a thousandth) and the polygons less than twice as precise as the level before: the zone is
+    // taken as it is, as OCCT takes it at its last level.
+    if (szOn && NbIter > 0 && NbIter < 16)
+    {
+      isSzStop = (ParamSupOnCurve1 - ParamInfOnCurve1) >= 0.999 * (D1.LastParameter() - D1.FirstParameter())
+              && (ParamSupOnCurve2 - ParamInfOnCurve2) >= 0.999 * (D2.LastParameter() - D2.FirstParameter())
+              && aSzDeflection > 0.5 * szDeflection[NbIter - 1];
+      if (isSzStop && NbIter < NBITER_MAX_POLYGON
+          && (thePoly1.DeflectionOverEstimation() > TolConf || thePoly2.DeflectionOverEstimation() > TolConf))
+      {
+        ++szStopped;
+        if (ipFile() != nullptr)
+          std::fprintf(ipFile(), "  0028 STOP at level %d: the same stretch, curve1 [%.12g, %.12g], curve2 [%.12g, %.12g], deflection %.3g, the level before %.3g\n", (int)NbIter,
+            ParamInfOnCurve1, ParamSupOnCurve1, ParamInfOnCurve2, ParamSupOnCurve2, aSzDeflection, szDeflection[NbIter - 1]);
+      }
+    }
+#endif
     if(  (  (thePoly1.DeflectionOverEstimation() > TolConf)
 	    ||(thePoly2.DeflectionOverEstimation() > TolConf))
-	    &&(NbIter<NBITER_MAX_POLYGON)) {
+	    &&(NbIter<NBITER_MAX_POLYGON) && !isSzStop) {
       
       IntRes2d_Domain RecursD1( TheCurveTool::Value(C1,ParamInfOnCurve1)
 			       ,ParamInfOnCurve1,TolConf

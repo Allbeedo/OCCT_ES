@@ -38,5 +38,18 @@
 #define IntCurve_ExactIntersectionPoint_hxx <HLRBRep_ExactIntersectionPointOfTheIntPCurvePCurveOfCInter.hxx>
 #define IntCurve_IntPolyPolyGen HLRBRep_TheIntPCurvePCurveOfCInter
 #define IntCurve_IntPolyPolyGen_hxx <HLRBRep_TheIntPCurvePCurveOfCInter.hxx>
+// 0028: hidden lines only (this file, never Geom2dInt's): with the flag set on this thread, a tangent zone is not searched a level deeper when it is
+// the stretch the level before found and that level made the polygons hardly more precise. Off unless a caller sets it.
+#define INTCURVE_STOP_SAME_ZONE
+#include <Standard_Macro.hxx>
+namespace
+{
+  thread_local bool   szOn = false;
+  thread_local long   szStopped = 0;
+  thread_local double szDeflection[16] = {};
+}
+extern "C" Standard_EXPORT void HLRBRep_SetStopSameZone (int theIsOn) { szOn = theIsOn != 0; if (szOn) szStopped = 0; }
+extern "C" Standard_EXPORT long HLRBRep_NbStoppedSameZone() { return szStopped; }
+
 #include <IntCurve_IntPolyPolyGen.gxx>
 
