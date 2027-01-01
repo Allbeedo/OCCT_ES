@@ -80,7 +80,14 @@
 
 // TODO - not thread-safe static variables
 static Standard_Real thePrecision = Precision::Confusion();     
-static Handle(Geom_Plane) thePlane;
+// the plane BRepLib_MakeEdge2d puts its edges on, made once on first use whatever thread asks first (C++11 guarantees one initialisation):
+// made lazily on each call without a lock, two first callers at once (two hidden-line removals side by side, HLRBRep::MakeEdge) both
+// assigned it and one freed the plane the other was using
+static Handle(Geom_Plane)& thePlane()
+{
+  static Handle(Geom_Plane) aPlane = new Geom_Plane(gp::XOY());
+  return aPlane;
+}
 
 static void InternalUpdateTolerances(const TopoDS_Shape& theOldShape,
   const Standard_Boolean IsVerifyTolerance, const Standard_Boolean IsMutableInput, BRepTools_ReShape& theReshaper);
@@ -132,7 +139,7 @@ Standard_Real  BRepLib::Precision()
 
 void  BRepLib::Plane(const Handle(Geom_Plane)& P)
 {
-  thePlane = P;
+  thePlane() = P.IsNull() ? Handle(Geom_Plane)(new Geom_Plane(gp::XOY())) : P;
 }
 
 
@@ -143,8 +150,7 @@ void  BRepLib::Plane(const Handle(Geom_Plane)& P)
 
 const Handle(Geom_Plane)&  BRepLib::Plane()
 {
-  if (thePlane.IsNull()) thePlane = new Geom_Plane(gp::XOY());
-  return thePlane;
+  return thePlane();
 }
 //=======================================================================
 //function : CheckSameRange
