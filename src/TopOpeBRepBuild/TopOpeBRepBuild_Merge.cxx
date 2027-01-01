@@ -123,15 +123,20 @@ static void CorrectUnclosedWire(TopoDS_Shape& aWire)
 {
 //  std::cout << "-------CorrectUnclosedWire" << std::endl;
   BRep_Builder BB;
+  // The edges with fewer than two vertices are collected first and removed after: removing an edge from the wire while
+  // iterating over the wire's edges invalidates the iterator (its next step read freed memory, and crashed since 7.8).
+  TopTools_ListOfShape aBadEdges;
   TopoDS_Iterator tdi(aWire, Standard_False, Standard_False);
   for(; tdi.More(); tdi.Next()) {
     const TopoDS_Shape& ed = tdi.Value();
     Standard_Integer nbv = ed.NbChildren();
     if(nbv <= 1) {
 //      std::cout << "Remove bad edge" << std::endl;
-      BB.Remove(aWire, ed);
+      aBadEdges.Append(ed);
     }
   }
+  for (TopTools_ListIteratorOfListOfShape itBad(aBadEdges); itBad.More(); itBad.Next())
+    BB.Remove(aWire, itBad.Value());
     
   TopTools_IndexedDataMapOfShapeListOfShape VElists;
   VElists.Clear();
