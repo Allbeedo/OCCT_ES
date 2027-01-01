@@ -563,6 +563,9 @@ static void RelocatePCurvesToNewUorigin(const TopTools_SequenceOfShape& theEdges
       if (Elist.IsEmpty())
         break; //end of contour in 3d
       
+      // Edges at the vertex, but none that goes on from this point of the surface: the contour ends here. The walk used to
+      // stand on the same edge and look again without end.
+      Standard_Boolean isNextFound = Standard_False;
       TopTools_ListIteratorOfListOfShape itl(Elist);
       for (; itl.More(); itl.Next())
       {
@@ -603,8 +606,11 @@ static void RelocatePCurvesToNewUorigin(const TopTools_SequenceOfShape& theEdges
         CurParam = (CurOr == TopAbs_FORWARD)?
           aPCurve->LastParameter() : aPCurve->FirstParameter();
         CurPoint = aPCurve->Value(CurParam);
+        isNextFound = Standard_True;
         break;
       }
+      if (!isNextFound)
+        break; //end of contour
     } //for (;;) (collect pcurves of a contour)
   } //for (;;) (walk by contours)
 }
