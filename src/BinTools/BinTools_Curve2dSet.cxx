@@ -15,6 +15,7 @@
 
 
 #include <BinTools.hxx>
+#include "BinTools_ExactAxes.pxx"
 #include <BinTools_Curve2dSet.hxx>
 #include <Geom2d_BezierCurve.hxx>
 #include <Geom2d_BSplineCurve.hxx>
@@ -359,7 +360,7 @@ static Standard_IStream& operator>>(Standard_IStream& IS, gp_Dir2d& D)
   Standard_Real X=0.,Y=0.;
   BinTools::GetReal(IS, X);
   BinTools::GetReal(IS, Y);
-  D.SetCoord(X,Y);
+  D = BinTools_ExactAxes::Direction(X,Y);
   return IS;
 }
 
@@ -391,7 +392,7 @@ static Standard_IStream& operator>>(Standard_IStream& IS,
   Standard_Real R=0.;
   IS >> P >> AX >> AY;
   BinTools::GetReal(IS, R);
-  C = new Geom2d_Circle(gp_Ax22d(P,AX,AY),R);
+  C = new Geom2d_Circle(BinTools_ExactAxes::Ax22d(P,AX,AY),R);
   return IS;
 }
 
@@ -409,7 +410,7 @@ static Standard_IStream& operator>>(Standard_IStream& IS,
   IS >> P >> AX >> AY;
   BinTools::GetReal(IS, R1);
   BinTools::GetReal(IS, R2);
-  E = new Geom2d_Ellipse(gp_Ax22d(P,AX,AY),R1,R2);
+  E = new Geom2d_Ellipse(BinTools_ExactAxes::Ax22d(P,AX,AY),R1,R2);
   return IS;
 }
 
@@ -426,7 +427,7 @@ static Standard_IStream& operator>>(Standard_IStream& IS,
   Standard_Real R1=0.;
   IS >> P >> AX >> AY;
   BinTools::GetReal(IS, R1);
-  C = new Geom2d_Parabola(gp_Ax22d(P,AX,AY),R1);
+  C = new Geom2d_Parabola(BinTools_ExactAxes::Ax22d(P,AX,AY),R1);
   return IS;
 }
 
@@ -444,7 +445,7 @@ static Standard_IStream& operator>>(Standard_IStream& IS,
   IS >> P >> AX >> AY;
   BinTools::GetReal(IS, R1);
   BinTools::GetReal(IS, R2);
-  H = new Geom2d_Hyperbola(gp_Ax22d(P,AX,AY),R1,R2);
+  H = new Geom2d_Hyperbola(BinTools_ExactAxes::Ax22d(P,AX,AY),R1,R2);
   return IS;
 }
 

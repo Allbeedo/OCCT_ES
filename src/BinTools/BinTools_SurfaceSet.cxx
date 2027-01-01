@@ -15,6 +15,7 @@
 
 
 #include <BinTools.hxx>
+#include "BinTools_ExactAxes.pxx"
 #include <BinTools_CurveSet.hxx>
 #include <BinTools_SurfaceSet.hxx>
 #include <Geom_BezierSurface.hxx>
@@ -443,7 +444,7 @@ static Standard_IStream& operator>>(Standard_IStream& IS, gp_Dir& D)
   BinTools::GetReal(IS, X);
   BinTools::GetReal(IS, Y);
   BinTools::GetReal(IS, Z);
-  D.SetCoord(X,Y,Z);
+  D = BinTools_ExactAxes::Direction(X,Y,Z);
   return IS;
 }
 
@@ -457,10 +458,7 @@ static Standard_IStream& operator>>(Standard_IStream& IS, gp_Ax3& A3)
   gp_Pnt P(0.,0.,0.);
   gp_Dir A(1.,0.,0.),AX(1.,0.,0.),AY(1.,0.,0.);
   IS >> P >> A >> AX >> AY;
-  gp_Ax3 ax3(P,A,AX);
-  if (AY.DotCross(A,AX) < 0)
-    ax3.YReverse();
-  A3 = ax3;
+  A3 = BinTools_ExactAxes::Ax3(P,A,AX,AY);
   return IS;
 }
 
