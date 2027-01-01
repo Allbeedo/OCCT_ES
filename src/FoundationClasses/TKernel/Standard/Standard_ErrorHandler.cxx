@@ -19,8 +19,10 @@
 // request will be ignored. If the abort request do a raise during a setjmp
 // or a longjmp, there will be a "terminating SEGV" impossible to handle.
 
-// The top of the Errors Stack
-
+//==== The top of the Errors Stack ===========================================
+//! One stack per thread: a handler is only ever added, looked for and removed by the thread it was
+//! made in, so no lock is needed. With one stack behind one mutex, a process forked while another
+//! thread held it waited for ever at its first try block.
 static thread_local Standard_ErrorHandler* Top = nullptr;
 
 Standard_ErrorHandler::Standard_ErrorHandler()
