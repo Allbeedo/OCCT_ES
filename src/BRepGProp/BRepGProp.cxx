@@ -28,6 +28,30 @@
 #include <TopTools_MapOfShape.hxx>
 #include <BRepCheck_Shell.hxx>
 
+// EngineeringStudio (native/occt-patches/0021): a flat face's part of the volume worked out exactly in the first volumePropertiesGK below
+// (by point). With ES_DBG_GK=<file> each face is logged there (its surface, whether it was taken exactly, the distance, the area, its part,
+// the time).
+#include <BRepAdaptor_Surface.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+namespace
+{
+  FILE* flatLog()
+  {
+    static FILE* const f = [] { const char* p = std::getenv("ES_DBG_GK"); return p != nullptr && *p != 0 ? std::fopen(p, "a") : nullptr; }();
+    return f;
+  }
+  double flatNow() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+  // a face's part of the volume as a GProp_GProps at the reference point, mass only (what volumePropertiesGK adds for it)
+  class FlatPart : public GProp_GProps
+  {
+  public:
+    FlatPart(const gp_Pnt& theLoc, const Standard_Real theMass) : GProp_GProps(theLoc) { dim = theMass; g = theLoc; }
+  };
+}
+
 #ifdef OCCT_DEBUG
 static Standard_Integer AffichEps = 0;
 #endif
@@ -427,6 +451,33 @@ static Standard_Real volumePropertiesGK(const TopoDS_Shape     &theShape,
     }
 
     if (isFwd || isRvs){
+        // EngineeringStudio (0021): on a flat face (P - aLoc)·N is the same everywhere — the plane's distance d from aLoc along the face's
+        // outward normal — so its part of the volume, 1/3 ∫ (P - aLoc)·N dA, is exactly d · area / 3 and needs no integration. Integrated,
+        // a plane through aLoc (d ≈ 0) is rounding noise the relative tolerance can never reach, so OCCT ran to its 1000-iteration limit at
+        // both levels (d9c43f67's wedge chamfer: a 0.218 mm² plane, 114.5 s). Only when the mass alone is asked (no centre, no inertia).
+        const double aFlatStart = flatLog() != nullptr ? flatNow() : 0.;
+        BRepAdaptor_Surface aFlat(aFace, Standard_False);
+        if (!CGFlag && !IFlag && aFlat.GetType() == GeomAbs_Plane)
+        {
+          const gp_Pln aPln = aFlat.Plane();
+          gp_Dir aN = aPln.Axis().Direction();
+          if (!aPln.Position().Direct()) aN.Reverse();     // the surface's own normal, XDirection × YDirection
+          if (isRvs) aN.Reverse();                          // the face's outward normal
+          const Standard_Real aD = gp_Vec(aLoc, aPln.Location()).Dot(gp_Vec(aN));
+          GProp_GProps anArea;
+          const Standard_Real anAreaError = BRepGProp::SurfaceProperties(aFace, anArea, aTol);
+          const Standard_Real anA = Abs(anArea.Mass());
+          const Standard_Real aMass = aD * anA / 3.;
+          anError += Abs(aMass) * Max(anAreaError, 0.);
+          theProps.Add(FlatPart(aLoc, aMass));
+          if (FILE* f = flatLog())
+          {
+            std::fprintf(f, "%.3f VolumePropertiesGK: a flat face (%s) taken exactly: distance from the reference point (%.9g, %.9g, %.9g) %.12g, area %.12g (relative error %.3g), its part d·A/3 = %.12g; %.6f s\n",
+                         flatNow(), isFwd ? "forward" : "reversed", aLoc.X(), aLoc.Y(), aLoc.Z(), aD, anA, anAreaError, aMass, flatNow() - aFlatStart);
+            std::fflush(f);
+          }
+          continue;
+        }
         aPropFace.Load(aFace);
 
         Standard_Boolean IsNatRestr = (aFace.NbChildren () == 0);
@@ -442,6 +493,13 @@ static Standard_Real volumePropertiesGK(const TopoDS_Shape     &theShape,
 
         anError += aLocalError;
         theProps.Add(aVProps);
+        if (FILE* f = flatLog())
+        {
+          std::fprintf(f, "%.3f VolumePropertiesGK: a face (%s, surface type %d%s) integrated: its part %.12g, error %.3g; %.3f s\n",
+                       flatNow(), isFwd ? "forward" : "reversed", (int)aFlat.GetType(),
+                       aFlat.GetType() == GeomAbs_Plane ? ", flat but a centre or inertia was asked" : "", aVProps.Mass(), aLocalError, flatNow() - aFlatStart);
+          std::fflush(f);
+        }
     }
   }
 
