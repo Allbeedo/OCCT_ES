@@ -161,15 +161,21 @@ static void CorrectUnclosedWire(TopoDS_Shape& aWire)
 {
   //  std::cout << "-------CorrectUnclosedWire" << std::endl;
   BRep_Builder BB;
-  for (TopoDS_Iterator anIter(aWire, false, false); anIter.More();)
+  // The edges with fewer than two vertices are collected first and removed after: removing an edge
+  // from the wire while iterating over the wire's edges invalidates the iterator (its next step
+  // read freed memory, and crashed since 7.8).
+  NCollection_List<TopoDS_Shape> aBadEdges;
+  for (TopoDS_Iterator anIter(aWire, false, false); anIter.More(); anIter.Next())
   {
-    const TopoDS_Shape anEdge = anIter.Value();
-    // Move past the child before Remove releases its list node.
-    anIter.Next();
+    const TopoDS_Shape& anEdge = anIter.Value();
     if (anEdge.NbChildren() <= 1)
     {
-      BB.Remove(aWire, anEdge);
+      aBadEdges.Append(anEdge);
     }
+  }
+  for (NCollection_List<TopoDS_Shape>::Iterator itBad(aBadEdges); itBad.More(); itBad.Next())
+  {
+    BB.Remove(aWire, itBad.Value());
   }
 
   NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
