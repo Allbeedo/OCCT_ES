@@ -39,4 +39,7 @@
   <HLRBRep_ExactIntersectionPointOfTheIntPCurvePCurveOfCInter.hxx>
 #define IntCurve_IntPolyPolyGen HLRBRep_TheIntPCurvePCurveOfCInter
 #define IntCurve_IntPolyPolyGen_hxx <HLRBRep_TheIntPCurvePCurveOfCInter.hxx>
+// The exact hidden lines' curve intersections stop on the range of the Update or Hide they are in.
+#include <HLRBRep_InternalAlgo.hxx>
+#define IntCurve_IntPolyPolyGen_Stopped() HLRBRep_InternalAlgo::IsStopping()
 #include <IntCurve_IntPolyPolyGen.gxx>

@@ -48,6 +48,13 @@
 //======================================================================
 
 #define NBITER_MAX_POLYGON 10
+
+// An instance may define IntCurve_IntPolyPolyGen_Stopped() to stop the search early (its caller
+// then drops the result): HLRBRep's does, so the exact hidden lines stop on their progress range.
+// Never in any other.
+#ifndef IntCurve_IntPolyPolyGen_Stopped
+  #define IntCurve_IntPolyPolyGen_Stopped() false
+#endif
 #define TOL_CONF_MINI 0.0000000001
 #define TOL_MINI 0.0000000001
 
@@ -611,6 +618,8 @@ void IntCurve_IntPolyPolyGen::Perform(const TheCurve&        C1,
   int Nbtz = InterPP.NbTangentZones();
   for (int tz = 1; tz <= Nbtz; tz++)
   {
+    if (IntCurve_IntPolyPolyGen_Stopped())
+      return; // stopped: nothing more is searched
     int NbPnts = InterPP.ZoneValue(tz).NumberOfPoints();
     //====================================================================
     //== Find the first and the last point in the tangency zone.
@@ -1050,6 +1059,8 @@ void IntCurve_IntPolyPolyGen::Perform(const TheCurve&        C1,
 
   if (NbIter > NBITER_MAX_POLYGON)
     return;
+  if (IntCurve_IntPolyPolyGen_Stopped())
+    return; // stopped: nothing more is searched
 
   // Number of samples running.
   nbsamplesOnC1 = TheCurveTool::NbSamples(C1, D1.FirstParameter(), D1.LastParameter());
@@ -1176,6 +1187,8 @@ bool IntCurve_IntPolyPolyGen::findIntersect(const TheCurve&              C1,
   int Nbsp = InterPP.NbSectionPoints();
   for (int sp = 1; sp <= Nbsp; sp++)
   {
+    if (IntCurve_IntPolyPolyGen_Stopped())
+      return true; // stopped: no second search either
     const Intf_SectionPoint& SPnt = InterPP.PntValue(sp);
     int                      SegIndex1, SegIndex2;
     double                   ParamOn1, ParamOn2;
@@ -1285,6 +1298,8 @@ bool IntCurve_IntPolyPolyGen::findIntersect(const TheCurve&              C1,
   int Nbtz = InterPP.NbTangentZones();
   for (int tz = 1; tz <= Nbtz; tz++)
   {
+    if (IntCurve_IntPolyPolyGen_Stopped())
+      return true; // stopped: no second search either
     int NbPnts = InterPP.ZoneValue(tz).NumberOfPoints();
     //====================================================================
     //== Find the first and the last point in the tangency zone.
