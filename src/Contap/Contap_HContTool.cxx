@@ -22,7 +22,50 @@
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
 
-static Standard_Real uinf,vinf,usup,vsup;
+// The surface's parameter bounds for its sample points, worked out from the surface on each call. They were four file-level statics,
+// written by NbSamplePoints and read by the SamplePoint calls after it: two threads finding contours at once (hidden-line removal of two
+// views side by side) read each other's bounds, and silhouettes were lost or split. The same numbers, with no state between calls.
+static void sampleBounds (const Handle(Adaptor3d_Surface)& S,
+                          Standard_Real& uinf, Standard_Real& vinf,
+                          Standard_Real& usup, Standard_Real& vsup)
+{
+  uinf = S->FirstUParameter();
+  usup = S->LastUParameter();
+  vinf = S->FirstVParameter();
+  vsup = S->LastVParameter();
+
+  if (usup < uinf) {
+    Standard_Real temp = uinf;
+    uinf = usup;
+    usup = temp;
+  }
+  if (vsup < vinf) {
+    Standard_Real temp = vinf;
+    vinf = vsup;
+    vsup = temp;
+  }
+  if (uinf == RealFirst() && usup == RealLast()) {
+    uinf = -1.e5;
+    usup =  1.e5;
+  }
+  else if (uinf == RealFirst()) {
+    uinf = usup - 2.e5;
+  }
+  else if (usup == RealLast()) {
+    usup = uinf + 2.e5;
+  }
+
+  if (vinf == RealFirst() && vsup == RealLast()) {
+    vinf = -1.e5;
+    vsup =  1.e5;
+  }
+  else if (vinf == RealFirst()) {
+    vinf = vsup - 2.e5;
+  }
+  else if (vsup == RealLast()) {
+    vsup = vinf + 2.e5;
+  }
+}
 
 Standard_Integer Contap_HContTool::NbSamplesV
 (const Handle(Adaptor3d_Surface)& S,
@@ -125,42 +168,8 @@ Standard_Integer Contap_HContTool::NbSamplesU
 Standard_Integer Contap_HContTool::NbSamplePoints
 (const Handle(Adaptor3d_Surface)& S)
 {
-  uinf = S->FirstUParameter();
-  usup = S->LastUParameter();
-  vinf = S->FirstVParameter();
-  vsup = S->LastVParameter();
-
-  if (usup < uinf) {
-    Standard_Real temp = uinf;
-    uinf = usup;
-    usup = temp;
-  }
-  if (vsup < vinf) {
-    Standard_Real temp = vinf;
-    vinf = vsup;
-    vsup = temp;
-  }
-  if (uinf == RealFirst() && usup == RealLast()) {
-    uinf = -1.e5;
-    usup =  1.e5;
-  }
-  else if (uinf == RealFirst()) {
-    uinf = usup - 2.e5;
-  }
-  else if (usup == RealLast()) {
-    usup = uinf + 2.e5;
-  }
-
-  if (vinf == RealFirst() && vsup == RealLast()) {
-    vinf = -1.e5;
-    vsup =  1.e5;
-  }
-  else if (vinf == RealFirst()) {
-    vinf = vsup - 2.e5;
-  }
-  else if (vsup == RealLast()) {
-    vsup = vinf + 2.e5;
-  }
+  Standard_Real uinf, vinf, usup, vsup;
+  sampleBounds(S, uinf, vinf, usup, vsup);
   if(S->GetType() ==   GeomAbs_BSplineSurface) { 
     Standard_Integer m = (NbSamplesU(S,uinf,usup)/3) * (NbSamplesV(S,vinf,vsup)/3);
     if(m>5) return(m); 
@@ -175,6 +184,8 @@ void Contap_HContTool::SamplePoint (const Handle(Adaptor3d_Surface)& S,
                                     Standard_Real& U,
                                     Standard_Real& V )
 {
+  Standard_Real uinf, vinf, usup, vsup;
+  sampleBounds(S, uinf, vinf, usup, vsup);
   if(S->GetType() ==   GeomAbs_BSplineSurface) {
     Standard_Integer nbIntU = NbSamplesU(S,uinf,usup)/3;
     Standard_Integer nbIntV = NbSamplesV(S,vinf,vsup)/3;
