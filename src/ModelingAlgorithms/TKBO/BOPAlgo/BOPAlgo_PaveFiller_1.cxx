@@ -48,6 +48,84 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Shape.hxx>
 #include <NCollection_List.hxx>
+#include <chrono> // EngineeringStudio 0034
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <vector>
+
+// EngineeringStudio 0034 (the owner, 2026-12-28): points lying together are noted as met pair by
+// pair (MakeSDVertices), and for every pair the input the second point came from was looked for
+// through all inputs from the first (BOPDS_DS::Rank): points x points x inputs. A point's input
+// never changes while its group is walked, so with BOPAlgo_SetRankOnce(1), on the calling thread,
+// it is looked up once per point, before the pairs. The same pairs, the same answers, the same
+// order; no limit and no number. 0 (the default): as before.
+static thread_local int ofRankOnce = 0;
+
+extern "C" Standard_EXPORT void BOPAlgo_SetRankOnce(int theOn)
+{
+  ofRankOnce = theOn;
+}
+
+// Log only: with ES_DBG_BOPVV=<file> each comparison of points of a call with BOPAlgo_SetVVLog(1)
+// writes how many pairs, groups, points and inputs it had and how long each part took; "groups" is
+// written before their pairs are walked, so a walk that does not come back shows.
+static thread_local int ofVVLog = 0;
+
+extern "C" Standard_EXPORT void BOPAlgo_SetVVLog(int theOn)
+{
+  ofVVLog = theOn;
+}
+
+namespace
+{
+struct VVTimes
+{
+  double    ranks = 0, vertex = 0, pairs = 0;
+  long long nbPairs = 0, nbSameInput = 0, nbRanks = 0;
+};
+
+static thread_local VVTimes       ofTimes;
+typedef std::chrono::steady_clock VVClock;
+
+static double since(const VVClock::time_point& theFrom)
+{
+  return std::chrono::duration<double>(VVClock::now() - theFrom).count();
+}
+
+static const char* vvFile()
+{
+  static const char* const aFile = [] {
+    const char* e = std::getenv("ES_DBG_BOPVV");
+    return e != nullptr && *e != 0 ? e : nullptr;
+  }();
+  return ofVVLog ? aFile : nullptr;
+}
+
+static void vvLine(const char* theFormat, ...)
+{
+  const char* aFile = vvFile();
+  if (aFile == nullptr)
+  {
+    return;
+  }
+  char    aText[600];
+  va_list anArgs;
+  va_start(anArgs, theFormat);
+  std::vsnprintf(aText, sizeof aText, theFormat, anArgs);
+  va_end(anArgs);
+  static std::mutex           aLock;
+  std::lock_guard<std::mutex> aGuard(aLock);
+  if (FILE* f = std::fopen(aFile, "a"))
+  {
+    const double aNow =
+      std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+    std::fprintf(f, "%.3f  %s\n", aNow, aText);
+    std::fclose(f);
+  }
+}
+} // namespace
 
 //=================================================================================================
 
@@ -72,6 +150,13 @@ void BOPAlgo_PaveFiller::PerformVV(const Message_ProgressRange& theRange)
   NCollection_IndexedDataMap<int, NCollection_List<int>> aMILI(100, aAllocator);
   NCollection_List<NCollection_List<int>>                aMBlocks(aAllocator);
   //
+  const bool isLogged = vvFile() != nullptr; // EngineeringStudio 0034: log only, down to "groups"
+  VVClock::time_point aFrom = VVClock::now();
+  if (isLogged)
+  {
+    ofTimes = VVTimes();
+    vvLine("points compared: in, %d pair(s) near each other, %d input(s)", aSize, myDS->NbRanges());
+  }
   // 1. Map V/LV
   // Split progress range on intersection stage and making blocks. Display only intersection stage.
   Message_ProgressScope aPSLoop(aPS.Next(1.), "Performing Vertex-Vertex intersection", aSize);
@@ -107,7 +192,30 @@ void BOPAlgo_PaveFiller::PerformVV(const Message_ProgressRange& theRange)
   }
   //
   // 2. Make blocks
+  const double aCompared = isLogged ? since(aFrom) : 0; // EngineeringStudio 0034
+  aFrom                  = VVClock::now();
   BOPAlgo_Tools::MakeBlocks(aMILI, aMBlocks, aAllocator);
+  if (isLogged)
+  {
+    int    aMost   = 0;
+    double aToWalk = 0;
+    for (NCollection_List<NCollection_List<int>>::Iterator aItG(aMBlocks); aItG.More(); aItG.Next())
+    {
+      const int aNb = aItG.Value().Extent();
+      aMost         = std::max(aMost, aNb);
+      aToWalk += 0.5 * aNb * (aNb - 1.0);
+    }
+    vvLine("points compared: %.3f s; groups made %.3f s: %d point(s) in %d group(s), the largest "
+           "%d, %.0f pair(s) of points to note, each point's input %s",
+           aCompared,
+           since(aFrom),
+           aMILI.Extent(),
+           aMBlocks.Extent(),
+           aMost,
+           aToWalk,
+           ofRankOnce ? "looked up once" : "looked up for every pair");
+  }
+  aFrom = VVClock::now();
   //
   // 3. Make vertices
   NCollection_List<NCollection_List<int>>::Iterator aItB(aMBlocks);
@@ -120,6 +228,8 @@ void BOPAlgo_PaveFiller::PerformVV(const Message_ProgressRange& theRange)
     const NCollection_List<int>& aLI = aItB.Value();
     MakeSDVertices(aLI);
   }
+  const double aNoted = isLogged ? since(aFrom) : 0; // EngineeringStudio 0034
+  aFrom               = VVClock::now();
   //
   NCollection_DataMap<int, int>::Iterator aItDMII;
   //
@@ -135,6 +245,19 @@ void BOPAlgo_PaveFiller::PerformVV(const Message_ProgressRange& theRange)
     myDS->InitPaveBlocksForVertex(n1);
   }
   //
+  if (isLogged) // EngineeringStudio 0034
+  {
+    vvLine("points compared: groups noted in %.3f s: the inputs %.3f s in %lld lookup(s), the "
+           "common points %.3f s, the pairs %.3f s for %lld (%lld of one input); after it %.3f s",
+           aNoted,
+           ofTimes.ranks,
+           ofTimes.nbRanks,
+           ofTimes.vertex,
+           ofTimes.pairs,
+           ofTimes.nbPairs,
+           ofTimes.nbSameInput,
+           since(aFrom));
+  }
   //-----------------------------------------------------scope t
   aMBlocks.Clear();
   aMILI.Clear();
@@ -168,7 +291,12 @@ int BOPAlgo_PaveFiller::MakeSDVertices(const NCollection_List<int>& theVertIndic
     const TopoDS_Shape& aV = myDS->Shape(nX);
     aLV.Append(aV);
   }
+  VVClock::time_point aFrom = VVClock::now(); // EngineeringStudio 0034: log only
   BOPTools_AlgoTools::MakeVertex(aLV, aVn);
+  if (ofVVLog)
+  {
+    ofTimes.vertex += since(aFrom);
+  }
   int nV;
   if (nSD != -1)
   {
@@ -199,23 +327,52 @@ int BOPAlgo_PaveFiller::MakeSDVertices(const NCollection_List<int>& theVertIndic
     aVVs.SetIncrement(theVertIndices.Extent());
   }
   //
+  // EngineeringStudio 0034: each point's input looked up once, in the list's order (aRanks[i] is
+  // the i-th point's)
+  aFrom                       = VVClock::now();
+  const bool       isRankOnce = ofRankOnce != 0;
+  std::vector<int> aRanks;
+  if (isRankOnce)
+  {
+    aRanks.reserve(theVertIndices.Extent());
+    for (NCollection_List<int>::Iterator aItR(theVertIndices); aItR.More(); aItR.Next())
+    {
+      aRanks.push_back(myDS->Rank(aItR.Value()));
+    }
+  }
+  if (ofVVLog)
+  {
+    ofTimes.ranks += since(aFrom);
+    ofTimes.nbRanks += (long long)aRanks.size();
+  }
+  aFrom          = VVClock::now();
+  std::size_t i1 = 0;
   aItLI.Initialize(theVertIndices);
-  for (; aItLI.More(); aItLI.Next())
+  for (; aItLI.More(); aItLI.Next(), ++i1)
   {
     int n1 = aItLI.Value();
     myDS->AddShapeSD(n1, nV);
     //
-    int                 iR1 = myDS->Rank(n1);
+    int                 iR1 = isRankOnce ? aRanks[i1] : myDS->Rank(n1);
+    std::size_t         i2  = i1 + 1;
     const TopoDS_Shape& aV1 = myDS->Shape(n1);
     //
     NCollection_List<int>::Iterator aItLI2 = aItLI;
     aItLI2.Next();
-    for (; aItLI2.More(); aItLI2.Next())
+    for (; aItLI2.More(); aItLI2.Next(), ++i2)
     {
       int n2 = aItLI2.Value();
       //
-      if (iR1 >= 0 && iR1 == myDS->Rank(n2))
+      if (ofVVLog)
       {
+        ++ofTimes.nbPairs;
+      }
+      if (iR1 >= 0 && iR1 == (isRankOnce ? aRanks[i2] : myDS->Rank(n2)))
+      {
+        if (ofVVLog)
+        {
+          ++ofTimes.nbSameInput;
+        }
         // add warning status
         const TopoDS_Shape& aV2 = myDS->Shape(n2);
         //
@@ -237,6 +394,10 @@ int BOPAlgo_PaveFiller::MakeSDVertices(const NCollection_List<int>& theVertIndic
         }
       }
     }
+  }
+  if (ofVVLog)
+  {
+    ofTimes.pairs += since(aFrom); // EngineeringStudio 0034
   }
   return nV;
 }
