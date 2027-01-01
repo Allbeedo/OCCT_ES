@@ -34,6 +34,139 @@
 #include <NCollection_Sequence.hxx>
 #include <Standard_ErrorHandler.hxx>
 
+// 0044: with a size set on this thread (mm in the view; 0, the default: nothing changes) crossings
+// of a line with one and the same edge of the hiding face, at one place and in one direction, count
+// as one crossing. ES_DBG_HLR_TOUCHES=<file>: a line per crossing left out, each condition with its
+// numbers (debug only).
+#include <cstdio>
+#include <cstdlib>
+#include <HLRBRep_Curve.hxx>
+
+namespace
+{
+thread_local double stPlace = 0;
+thread_local long   stLists = 0, stOut = 0;
+
+FILE* stFile()
+{
+  static FILE* f = [] {
+    const char* p = std::getenv("ES_DBG_HLR_TOUCHES");
+    return p != nullptr && *p != 0 ? std::fopen(p, "a") : (FILE*)nullptr;
+  }();
+  return f;
+}
+
+// WHY THIS IS RIGHT: a line that crosses an edge and leaves the face must cross something and come
+// in again before it can leave it once more. Twice out (or in) in a row through the same edge, with
+// nothing between, is one crossing said twice. And "one place" is what the caller cannot tell apart
+// (its precision). WHY IT ENDS: one pass over the list; each step either takes a crossing out or
+// goes on to the next.
+void oneCrossingOnce(NCollection_List<HLRAlgo_Interference>& theList,
+                     const HLRBRep_Curve&                    theLine,
+                     const int                               theE,
+                     const int                               theF,
+                     const char*                             theName)
+{
+  if (stPlace <= 0 || theList.Extent() < 2)
+  {
+    return;
+  }
+  bool               isKept    = false;
+  int                aKeptEdge = 0;
+  TopAbs_Orientation aKeptWay  = TopAbs_FORWARD;
+  double             aKeptAt   = 0;
+  gp_Pnt2d           aKept;
+  long               anOut = 0;
+  const int          aWere = theList.Extent();
+  for (NCollection_List<HLRAlgo_Interference>::Iterator it(theList); it.More();)
+  {
+    const HLRAlgo_Interference& anInt       = it.Value();
+    const double                anAt        = anInt.Intersection().Parameter();
+    int                         anEdge      = 0;
+    double                      aBoundaryAt = 0;
+    anInt.Boundary().Value2D(anEdge, aBoundaryAt);
+    const gp_Pnt2d aPlace = theLine.Value(anAt);
+    const bool     isPoint =
+      anInt.Intersection().SegIndex() == 0; // the ends of a stretch the two run along each other
+                                            // are a pair, never the same crossing
+    const bool isWay =
+      anInt.Transition() == TopAbs_FORWARD || anInt.Transition() == TopAbs_REVERSED;
+    if (isKept && isPoint && isWay && anEdge == aKeptEdge && anInt.Transition() == aKeptWay)
+    {
+      const double anApart = aPlace.Distance(aKept);
+      const bool   isSame  = anApart < stPlace;
+      if (FILE* f = stFile())
+      {
+        std::fprintf(f,
+                     "0044: line %d, face %d, %s: 1 the same edge of the face as the crossing "
+                     "before: YES, %d; 2 the same way: YES, %s; 3 one place: %s, %.8f mm from it "
+                     "(at %.9f and %.9f of the line, (%.5f,%.5f)) against %g mm -> %s\n",
+                     (int)theE,
+                     (int)theF,
+                     theName,
+                     (int)anEdge,
+                     aKeptWay == TopAbs_FORWARD ? "in" : "out",
+                     isSame ? "YES" : "NO",
+                     anApart,
+                     aKeptAt,
+                     anAt,
+                     aPlace.X(),
+                     aPlace.Y(),
+                     stPlace,
+                     isSame ? "the same crossing, left out" : "another crossing, kept");
+      }
+      if (isSame)
+      {
+        ++anOut;
+        theList.Remove(it);
+        continue;
+      }
+    }
+    isKept    = isPoint && isWay;
+    aKeptEdge = anEdge;
+    aKeptWay  = anInt.Transition();
+    aKeptAt   = anAt;
+    aKept     = aPlace;
+    it.Next();
+  }
+  ++stLists;
+  stOut += anOut;
+  if (anOut > 0)
+  {
+    if (FILE* f = stFile())
+    {
+      std::fprintf(
+        f,
+        "0044: line %d, face %d, %s: %d crossing(s), %ld said more than once, %d counted\n",
+        (int)theE,
+        (int)theF,
+        theName,
+        (int)aWere,
+        anOut,
+        (int)theList.Extent());
+    }
+  }
+}
+} // namespace
+
+extern "C" Standard_EXPORT void HLRBRep_SetOnePlace(double theSize)
+{
+  if (theSize > 0)
+  {
+    stLists = stOut = 0;
+  }
+  else if (stFile() != nullptr)
+  {
+    std::fflush(stFile());
+  }
+  stPlace = theSize > 0 ? theSize : 0;
+}
+
+extern "C" Standard_EXPORT long HLRBRep_NbSaidTwice(int theOutOnly)
+{
+  return theOutOnly ? stOut : stLists;
+}
+
 //=================================================================================================
 
 HLRBRep_Hider::HLRBRep_Hider(const occ::handle<HLRBRep_Data>& DS)
@@ -235,6 +368,11 @@ void HLRBRep_Hider::Hide(
       } while (Modif);
 
       //-- ============================================================
+
+      // 0044: a touch at the line's own end came back as 15 crossings, all leaving, and counted
+      // -15: a line the face hides stayed visible (f58a3492)
+      oneCrossingOnce(ILHidden, myEData(E).Geometry(), E, FI, "behind the face");
+      oneCrossingOnce(ILOn, myEData(E).Geometry(), E, FI, "on the face");
 
       if (!ILOn.IsEmpty())
       { // process the interferences on ILOn
