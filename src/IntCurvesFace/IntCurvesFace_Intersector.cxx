@@ -41,6 +41,11 @@
 
 IMPLEMENT_STANDARD_RTTIEXT(IntCurvesFace_Intersector, Standard_Transient)
 
+// EngineeringStudio 0032: with Intf_SetOnePass(1), on the calling thread, a line meets a face's net of triangles without Bnd_BoundSortBox's grid (Intf_Tool.cxx)
+extern "C" int Intf_OnePass();
+extern "C" void Intf_SetLine (int theOn);
+namespace { struct IsLine { IsLine() { Intf_SetLine (1); } ~IsLine() { Intf_SetLine (0); } }; }
+
 //
 static void ComputeSamplePars(const Handle(Adaptor3d_Surface)& Hsurface, 
                               const Standard_Integer nbsu,
@@ -387,6 +392,14 @@ void IntCurvesFace_Intersector::Perform(const gp_Lin& L,
                                               parinf,
                                               parsup,
                                               2);
+    if (Intf_OnePass())   // EngineeringStudio 0032: no grid, so none is made
+    {
+      Bnd_BoundSortBox aNone;
+      IsLine isLine;
+      HICS.Perform (HLL, polygon, Hsurface, *myPolyhedron, aNone);
+    }
+    else
+    {
 #if OPTIMISATION
     if(!myBndBounding)
     { 
@@ -405,6 +418,7 @@ void IntCurvesFace_Intersector::Perform(const gp_Lin& L,
                 Hsurface,
                 *myPolyhedron);
 #endif
+    }
   }
   
   InternalCall(HICS,parinf,parsup);
