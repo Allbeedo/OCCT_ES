@@ -24,6 +24,7 @@
 #include <HLRBRep_SeqOfShapeBounds.hxx>
 #include <BRepTopAdaptor_MapOfShapeTool.hxx>
 #include <Standard_Transient.hxx>
+#include <Message_ProgressRange.hxx>
 #include <Standard_Integer.hxx>
 class HLRBRep_Data;
 class HLRTopoBRep_OutLiner;
@@ -52,6 +53,10 @@ public:
   
   //! update the DataStructure.
   Standard_EXPORT void Update();
+
+  //! update the DataStructure, stopping when <theRange> is broken (its UserBreak):
+  //! the DataStructure is then left empty, and a Hide after it hides nothing.
+  Standard_EXPORT void Update (const Message_ProgressRange& theRange);
   
   //! add the shape <S>.
   Standard_EXPORT void Load (const Handle(HLRTopoBRep_OutLiner)& S, const Handle(Standard_Transient)& SData, const Standard_Integer nbIso = 0);
@@ -109,6 +114,10 @@ public:
   
   //! hide all the DataStructure.
   Standard_EXPORT void Hide();
+
+  //! hide all the DataStructure, stopping when <theRange> is broken (its UserBreak):
+  //! the edges are then hidden only in part, and the caller is to drop the result.
+  Standard_EXPORT void Hide (const Message_ProgressRange& theRange);
   
   //! hide the Shape <S> by itself.
   Standard_EXPORT void Hide (const Standard_Integer I);
@@ -140,11 +149,16 @@ private:
   //! DataStructure.
   Standard_EXPORT void HideSelected (const Standard_Integer I, const Standard_Boolean SideFace);
 
+  //! true once the range given to Update or Hide is broken.
+  Standard_Boolean Stopped() const { return myRange != NULL && myRange->UserBreak(); }
+
   Handle(HLRBRep_Data) myDS;
   HLRAlgo_Projector myProj;
   HLRBRep_SeqOfShapeBounds myShapes;
   BRepTopAdaptor_MapOfShapeTool myMapOfShapeTool;
   Standard_Boolean myDebug;
+  //! the range of the Update or Hide in progress, NULL outside them.
+  const Message_ProgressRange* myRange;
 
 
 };
@@ -154,5 +168,8 @@ private:
 
 
 
+
+//! Update and Hide take a progress range to stop on (a patch carried by EngineeringStudio).
+#define HLRBRep_InternalAlgo_HasProgress 1
 
 #endif // _HLRBRep_InternalAlgo_HeaderFile

@@ -23,6 +23,7 @@
 
 #include <Standard_Integer.hxx>
 #include <BRepTopAdaptor_MapOfShapeTool.hxx>
+#include <Message_ProgressRange.hxx>
 class HLRBRep_Data;
 
 
@@ -45,6 +46,11 @@ public:
   //! Removes from the edges,   the parts hidden by  the
   //! hiding face number <FI>.
   Standard_EXPORT void Hide (const Standard_Integer FI, BRepTopAdaptor_MapOfShapeTool& MST);
+
+  //! the same, stopping between the edges and their intersections when <theRange>
+  //! is broken (its UserBreak): the edges are then hidden by <FI> only in part.
+  Standard_EXPORT void Hide (const Standard_Integer FI, BRepTopAdaptor_MapOfShapeTool& MST,
+                             const Message_ProgressRange& theRange);
 
 
 

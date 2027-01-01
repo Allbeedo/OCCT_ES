@@ -52,6 +52,13 @@ void HLRBRep_Hider::OwnHiding(const Standard_Integer)
 void HLRBRep_Hider::Hide(const Standard_Integer FI,
 			 BRepTopAdaptor_MapOfShapeTool& MST)
 {
+  Hide(FI, MST, Message_ProgressRange());
+}
+
+void HLRBRep_Hider::Hide(const Standard_Integer FI,
+			 BRepTopAdaptor_MapOfShapeTool& MST,
+			 const Message_ProgressRange& theRange)
+{
   // *****************************************************************
   //
   // This algorithm hides a set of edges stored in the data structure <myDS>
@@ -104,6 +111,7 @@ void HLRBRep_Hider::Hide(const Standard_Integer FI,
   HLRBRep_Array1OfEData& myEData = myDS->EDataArray();
 
   for (; myDS->MoreEdge(); myDS->NextEdge()) {       // loop on the Edges
+    if (theRange.UserBreak()) return;                // stopped: the rest is not hidden
     Standard_Integer E = myDS->Edge();               // *****************
 
     try {
@@ -116,6 +124,7 @@ void HLRBRep_Hider::Hide(const Standard_Integer FI,
       for (myDS->InitInterference();     // intersections with face-edges
 	   myDS->MoreInterference();     // *****************************
 	   myDS->NextInterference()) {
+	if (theRange.UserBreak()) return;
 	if (myDS->RejectedInterference()) {
 	  if (myDS->AboveInterference() &&
 	      myDS->SimpleHidingFace ()) { 

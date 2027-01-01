@@ -49,7 +49,8 @@ static Standard_Integer HLRBRep_InternalAlgo_TRACE10 = Standard_True;
 //=======================================================================
 
 HLRBRep_InternalAlgo::HLRBRep_InternalAlgo () :
-myDebug       (Standard_False)
+myDebug       (Standard_False),
+myRange       (NULL)
 {
 }
 
@@ -65,6 +66,7 @@ HLRBRep_InternalAlgo (const Handle(HLRBRep_InternalAlgo)& A)
   myProj        = A->Projector();
   myShapes      = A->SeqOfShapeBounds();
   myDebug       = A->Debug();
+  myRange       = NULL;
 }
 
 //=======================================================================
@@ -90,6 +92,13 @@ HLRAlgo_Projector & HLRBRep_InternalAlgo::Projector ()
 //purpose  : 
 //=======================================================================
 
+void HLRBRep_InternalAlgo::Update (const Message_ProgressRange& theRange)
+{
+  myRange = &theRange;
+  Update();
+  myRange = NULL;
+}
+
 void HLRBRep_InternalAlgo::Update ()
 {
   if (!myShapes.IsEmpty()) {
@@ -99,6 +108,11 @@ void HLRBRep_InternalAlgo::Update ()
     Standard_Integer i,dv,de,df,nv=0,ne=0,nf=0;
 
     for (i = 1; i <= n; i++) {
+      if (Stopped()) {                 // stopped: nothing is kept, a Hide after it hides nothing
+        delete [] DS;
+        myDS.Nullify();
+        return;
+      }
       HLRBRep_ShapeBounds& SB = myShapes(i);
       try {
         OCC_CATCH_SIGNALS
@@ -569,6 +583,13 @@ void HLRBRep_InternalAlgo::PartialHide ()
 //purpose  : 
 //=======================================================================
 
+void HLRBRep_InternalAlgo::Hide (const Message_ProgressRange& theRange)
+{
+  myRange = &theRange;
+  Hide();
+  myRange = NULL;
+}
+
 void HLRBRep_InternalAlgo::Hide ()
 {
   if (!myDS.IsNull()) {
@@ -577,12 +598,16 @@ void HLRBRep_InternalAlgo::Hide ()
     if (myDebug)
       std::cout << " Total hiding" << std::endl;
 
-    for (i = 1; i <= n; i++)
+    for (i = 1; i <= n; i++) {
+      if (Stopped()) return;
       Hide(i);
+    }
     
     for (i = 1; i <= n; i++)
-      for (j = 1; j <= n; j++)
+      for (j = 1; j <= n; j++) {
+        if (Stopped()) return;
 	if (i != j) Hide(i,j);
+      }
     
     Select();
   }
@@ -740,6 +765,7 @@ void HLRBRep_InternalAlgo::HideSelected (const Standard_Integer I,
       j = 0;
       
       for (f = 1; f <= nf; f++) {
+        if (Stopped()) return;
         HLRBRep_FaceData& fd = aFDataArray.ChangeValue(f);
         if (fd.Selected()) {
 	  if (fd.Side()) {
@@ -859,6 +885,7 @@ void HLRBRep_InternalAlgo::HideSelected (const Standard_Integer I,
     
     QWE=0;
     for (f = 1; f <= nf; f++) {
+      if (Stopped()) return;
       Standard_Integer fi = Index(f);
       HLRBRep_FaceData& fd = aFDataArray.ChangeValue(fi);
       if (fd.Selected()) {
@@ -876,7 +903,8 @@ void HLRBRep_InternalAlgo::HideSelected (const Standard_Integer I,
 	    printf("%6d",fi); fflush(stdout);
 	    if(++rty>25) { rty=0; printf("\n"); } 
 	  }
-	  Cache.Hide(fi,myMapOfShapeTool);
+	  if (myRange != NULL) Cache.Hide(fi,myMapOfShapeTool,*myRange);
+	  else Cache.Hide(fi,myMapOfShapeTool);
 	}
       }
     }
