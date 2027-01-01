@@ -24,11 +24,82 @@
 #include <Precision.hxx>
 #include <TColStd_ListOfInteger.hxx>
 
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <set>
+#include <vector>
+
 // Angular precision (sinus) below that value two right segments
 // are considered as having a potential zone of tangency.
 namespace
 {
   static const Standard_Real PRCANG = Precision::Angular();
+
+  // 0047: with the flag set on this thread, which pieces of two lines touch is found from groups of the second line's pieces, not by trying every piece with every piece.
+  // 1: so; 2: both, compared, the old answer used; 3: both, the new one used. ES_DBG_INTF_GROUPS=<file>: a line per two lines of more than one group (debug only).
+  thread_local int    ipMode = 0;
+  // pairs of lines, through groups, boxes tried now, boxes tried before (worked out: every piece with every piece), meetings of boxes, lines with a DIFFERENT answer, the same two lines again
+  thread_local double ipCount[7] = {};
+  thread_local double ipMs[4] = {};   // boxes now, boxes before, the crossings themselves, the clean-up
+  thread_local std::set<std::vector<Standard_Real> >* ipSeen = nullptr;
+
+  std::FILE* ipFile()
+  {
+    static std::FILE* f = [] { const char* e = std::getenv ("ES_DBG_INTF_GROUPS"); return e != nullptr && *e != 0 ? std::fopen (e, "a") : (std::FILE* )nullptr; }();
+    return f;
+  }
+  typedef std::chrono::steady_clock ipClock;
+  double ipSince (const ipClock::time_point& t) { return std::chrono::duration<double, std::milli> (ipClock::now() - t).count(); }
+
+  // The pieces of a line in groups: all of them, their two halves, the halves of those, down to one piece; a box round each. A box that does not touch leaves out its whole group:
+  // the box of a group holds the boxes of all its pieces, so no piece that touches is missed, also where the line turns back.
+  // WHY IT ENDS: a group is halved until it is one piece: log2 (the number of pieces) times, rounded up.
+  struct ipGroups
+  {
+    struct Piece { gp_Pnt2d b, e; };
+    std::vector<Piece>     pieces;   // from 1, as OCCT counts them
+    std::vector<Bnd_Box2d> boxes;    // a group at k has its halves at 2 k and 2 k + 1
+    Standard_Integer n;
+
+    ipGroups (const Intf_Polygon2d& theLine, const Standard_Integer theNumber, const Standard_Real theDeflection) : pieces (theNumber + 1), n (theNumber)
+    {
+      for (Standard_Integer i = 1; i <= n; i++) theLine.Segment (i, pieces[i].b, pieces[i].e);
+      build (1, 1, n);
+      for (std::vector<Bnd_Box2d>::iterator x = boxes.begin(); x != boxes.end(); ++x) if (!x->IsVoid()) x->Enlarge (theDeflection);
+    }
+    void build (const std::size_t k, const Standard_Integer lo, const Standard_Integer hi)
+    {
+      if (boxes.size() <= k) boxes.resize (k + 1);
+      if (lo == hi) { boxes[k].Add (pieces[lo].b); boxes[k].Add (pieces[lo].e); return; }
+      const Standard_Integer m = lo + (hi - lo) / 2;
+      build (2 * k, lo, m); build (2 * k + 1, m + 1, hi);
+      Bnd_Box2d aBoth = boxes[2 * k]; aBoth.Add (boxes[2 * k + 1]);
+      boxes[k] = aBoth;
+    }
+    // the pieces whose box touches, in their order
+    void touching (const Bnd_Box2d& theBox, std::vector<Standard_Integer>& theFound, double& theTried, const std::size_t k, const Standard_Integer lo, const Standard_Integer hi) const
+    {
+      theTried += 1;
+      if (theBox.IsOut (boxes[k])) return;
+      if (lo == hi) { theFound.push_back (lo); return; }
+      const Standard_Integer m = lo + (hi - lo) / 2;
+      touching (theBox, theFound, theTried, 2 * k, lo, m);
+      touching (theBox, theFound, theTried, 2 * k + 1, m + 1, hi);
+    }
+  };
+}
+
+extern "C" Standard_EXPORT void Intf_SetByGroups (int theMode)
+{
+  ipMode = theMode;
+  if (theMode != 0) { for (int i = 0; i < 7; i++) ipCount[i] = 0; for (int i = 0; i < 4; i++) ipMs[i] = 0; } else if (ipFile() != nullptr) std::fflush (ipFile());
+  delete ipSeen; ipSeen = nullptr;
+}
+extern "C" Standard_EXPORT void Intf_ByGroupsCounted (double* theCounts, double* theMs)
+{
+  for (int i = 0; i < 7; i++) theCounts[i] = ipCount[i];
+  for (int i = 0; i < 4; i++) theMs[i] = ipMs[i];
 }
 
 //=======================================================================
@@ -64,7 +135,9 @@ Intf_InterferencePolygon2d::Intf_InterferencePolygon2d
     oClos=Obje1.Closed();
     tClos=Obje2.Closed();
     Interference(Obje1, Obje2);
+    const ipClock::time_point t = ipClock::now();
     Clean();
+    if (ipMode != 0) ipMs[3] += ipSince (t);
   }
 }
 
@@ -108,7 +181,9 @@ void Intf_InterferencePolygon2d::Perform
     oClos=Obje1.Closed();
     tClos=Obje2.Closed();
     Interference(Obje1, Obje2);
+    const ipClock::time_point t = ipClock::now();
     Clean();
+    if (ipMode != 0) ipMs[3] += ipSince (t);
   }
 }
 
@@ -160,6 +235,88 @@ void Intf_InterferencePolygon2d::Interference
     d2 = Obje2.DeflectionOverEstimation();
 
   gp_Pnt2d p1b, p1e, p2b, p2e;
+  if (ipMode != 0 && n1 > 0 && n2 > 0)
+  {
+    ipCount[0] += 1;
+    ipCount[3] += (double )n1 * n2;
+    // the same two lines again, in either order: the same ends, as many pieces, as exact (logged only, nothing is remembered from one to the next but that)
+    {
+      std::vector<Standard_Real> a, b;
+      for (int w = 0; w < 2; w++)
+      {
+        const Intf_Polygon2d& L = w == 0 ? Obje1 : Obje2; std::vector<Standard_Real>& v = w == 0 ? a : b;
+        gp_Pnt2d x, y, z, t; L.Segment (1, x, y); L.Segment (w == 0 ? n1 : n2, z, t);
+        v.push_back (w == 0 ? n1 : n2); v.push_back (w == 0 ? d1 : d2); v.push_back (x.X()); v.push_back (x.Y()); v.push_back (y.X()); v.push_back (y.Y()); v.push_back (t.X()); v.push_back (t.Y());
+      }
+      if (b < a) a.swap (b);
+      a.insert (a.end(), b.begin(), b.end());
+      if (ipSeen == nullptr) ipSeen = new std::set<std::vector<Standard_Real> >();
+      if (!ipSeen->insert (a).second) ipCount[6] += 1;
+    }
+    // groups only where they are less work: their boxes (two for every piece of the second line) and, for every piece of the first, two boxes on every level of halving, against every
+    // piece with every piece. Worked out from the numbers of pieces, for two short lines it is not worth it.
+    Standard_Integer aLevels = 1;
+    for (Standard_Integer m = n2; m > 1; m = (m + 1) / 2) ++aLevels;
+    if (2.0 * n2 + 2.0 * aLevels * n1 < (double )n1 * n2)
+    {
+      ipCount[1] += 1;
+      const double aTriedBefore = ipCount[2], aMsNow = ipMs[0], aMsOld = ipMs[1], aMsCross = ipMs[2];
+      double aMeetings = 0; Standard_Boolean isDifferent = Standard_False;
+      ipClock::time_point t = ipClock::now();
+      const ipGroups aGroups (Obje2, n2, d2);
+      ipMs[0] += ipSince (t);
+      std::vector<Standard_Integer> aNew, anOld;
+      for (iObje1 = 1; iObje1 <= n1; iObje1++)
+      {
+        bSO.SetVoid();
+        Obje1.Segment (iObje1, p1b, p1e);
+        bSO.Add (p1b);
+        bSO.Add (p1e);
+        bSO.Enlarge (d1);
+        t = ipClock::now();
+        aNew.clear();
+        aGroups.touching (bSO, aNew, ipCount[2], 1, 1, n2);
+        ipMs[0] += ipSince (t);
+        if (ipMode >= 2)
+        {
+          t = ipClock::now();
+          anOld.clear();
+          if (!Obje2.Bounding().IsOut (bSO))
+            for (iObje2 = 1; iObje2 <= n2; iObje2++)
+            {
+              bST.SetVoid();
+              Obje2.Segment (iObje2, p2b, p2e);
+              bST.Add (p2b);
+              bST.Add (p2e);
+              bST.Enlarge (d2);
+              if (!bSO.IsOut (bST)) anOld.push_back (iObje2);
+            }
+          ipMs[1] += ipSince (t);
+          if (anOld != aNew) isDifferent = Standard_True;
+        }
+        const std::vector<Standard_Integer>& aUsed = ipMode == 2 ? anOld : aNew;
+        aMeetings += (double )aUsed.size();
+        t = ipClock::now();
+        for (std::size_t k = 0; k < aUsed.size(); k++)
+        {
+          const ipGroups::Piece& q = aGroups.pieces[aUsed[k]];
+          Intersect (iObje1, aUsed[k], p1b, p1e, q.b, q.e);
+        }
+        ipMs[2] += ipSince (t);
+      }
+      ipCount[4] += aMeetings;
+      if (isDifferent) ipCount[5] += 1;
+      if (std::FILE* f = ipFile())
+      {
+        std::fprintf (f, "0047: %d and %d pieces, %d level(s) of halving: %.0f boxes tried instead of %.0f, %.3f ms; %.0f piece(s) touch; their crossings %.3f ms, %d point(s), %d zone(s)", (int )n1, (int )n2,
+          (int )aLevels, ipCount[2] - aTriedBefore, (double )n1 * n2, ipMs[0] - aMsNow, aMeetings, ipMs[2] - aMsCross, (int )mySPoins.Length(), (int )myTZones.Length());
+        if (ipMode >= 2) std::fprintf (f, "; COMPARED with every piece with every piece: %s, %.3f ms", isDifferent ? "DIFFERENT" : "the same pieces", ipMs[1] - aMsOld);
+        std::fprintf (f, "\n");
+      }
+      return;
+    }
+    ipCount[2] += (double )n1 * n2;
+  }
   for (iObje1=1; iObje1<=n1; iObje1++)
   {
     bSO.SetVoid();
