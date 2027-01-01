@@ -1156,8 +1156,17 @@ Standard_Boolean IntCurve_IntPolyPolyGen::findIntersect(
       }
     }
 #endif
-    if(  (  (thePoly1.DeflectionOverEstimation() > TolConf)
-	    ||(thePoly2.DeflectionOverEstimation() > TolConf))
+    // 0030: how precise is precise enough: what the caller needs, never finer than OCCT's own tolerance
+    Standard_Real aNeeded = TolConf;
+#ifdef INTCURVE_STOP_SAME_ZONE
+    aNeeded = Max (TolConf, srPrecision);
+    if (srPrecision > 0 && NbIter < NBITER_MAX_POLYGON && !isSzStop
+        && (thePoly1.DeflectionOverEstimation() > TolConf || thePoly2.DeflectionOverEstimation() > TolConf)
+        && thePoly1.DeflectionOverEstimation() <= aNeeded && thePoly2.DeflectionOverEstimation() <= aNeeded)
+      ++srEnough;
+#endif
+    if(  (  (thePoly1.DeflectionOverEstimation() > aNeeded)
+	    ||(thePoly2.DeflectionOverEstimation() > aNeeded))
 	    &&(NbIter<NBITER_MAX_POLYGON) && !isSzStop) {
       
       IntRes2d_Domain RecursD1( TheCurveTool::Value(C1,ParamInfOnCurve1)
