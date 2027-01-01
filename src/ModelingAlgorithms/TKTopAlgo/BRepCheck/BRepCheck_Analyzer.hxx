@@ -25,7 +25,12 @@
 #include <BRepCheck_Result.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <TopAbs_ShapeEnum.hxx>
+#include <Message_ProgressRange.hxx>
 class BRepCheck_Result;
+
+//! Defined when BRepCheck_Analyzer takes a progress range and stops between sub-shapes on a user
+//! break.
+#define BRepCheck_Analyzer_HasProgress 1
 
 //! A framework to check the overall
 //! validity of a shape. For a shape to be valid in Open
@@ -61,9 +66,24 @@ public:
                      const bool          theIsParallel = false,
                      const bool          theIsExact    = false)
       : myIsParallel(theIsParallel),
-        myIsExact(theIsExact)
+        myIsExact(theIsExact),
+        myIsStopped(false)
   {
     Init(S, GeomControls);
+  }
+
+  //! The same, stopping between sub-shapes when theRange reports a user break.
+  //! A check that stopped is never valid (see IsStopped()).
+  BRepCheck_Analyzer(const TopoDS_Shape&          S,
+                     const bool                   GeomControls,
+                     const bool                   theIsParallel,
+                     const bool                   theIsExact,
+                     const Message_ProgressRange& theRange)
+      : myIsParallel(theIsParallel),
+        myIsExact(theIsExact),
+        myIsStopped(false)
+  {
+    Init(S, GeomControls, theRange);
   }
 
   //! <S> is the shape to control. <GeomControls> If
@@ -83,6 +103,15 @@ public:
   //! For a wire:
   //! BRepCheck_SelfIntersectingWire
   Standard_EXPORT void Init(const TopoDS_Shape& S, const bool GeomControls = true);
+
+  //! The same, stopping between sub-shapes when theRange reports a user break.
+  Standard_EXPORT void Init(const TopoDS_Shape&          S,
+                            const bool                   GeomControls,
+                            const Message_ProgressRange& theRange);
+
+  //! Returns true if the last Init() stopped on a user break before every sub-shape was checked.
+  //! IsValid() is then false.
+  bool IsStopped() const { return myIsStopped; }
 
   //! Sets method to calculate distance: Calculating in finite number of points (if theIsExact
   //! is false, faster, but possible not correct result) or exact calculating by using
@@ -156,6 +185,8 @@ private:
 
   Standard_EXPORT void Perform();
 
+  Standard_EXPORT void Perform(const Message_ProgressRange& theRange);
+
   Standard_EXPORT bool ValidSub(const TopoDS_Shape& S, const TopAbs_ShapeEnum SubType) const;
 
 private:
@@ -163,6 +194,7 @@ private:
   NCollection_IndexedDataMap<TopoDS_Shape, occ::handle<BRepCheck_Result>> myMap;
   bool                                                                    myIsParallel;
   bool                                                                    myIsExact;
+  bool                                                                    myIsStopped;
 };
 
 #endif // _BRepCheck_Analyzer_HeaderFile
