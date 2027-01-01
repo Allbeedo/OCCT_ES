@@ -1005,6 +1005,143 @@ void IntCurve_IntPolyPolyGen::Perform(const TheCurve& C1,
 }
 
 //======================================================================
+// Purpose : the nearest point on a curve, found from the pieces at hand
+//======================================================================
+#ifdef INTCURVE_STOP_SAME_ZONE
+// 0046: where the curve C comes nearest to P between two of its parameters. OCCT takes the nearest of up to 50 points and refines it in at most 100 steps
+// (IntCurve_ProjPCurGen::FindParameter); what does not refine is the rough point, without a word. Here:
+//  1. the nearest of the pieces the curve is in already, every one looked at once;
+//  2. that piece halved, until what is left is no longer than min(precision, the gap found so far); no gap (OCCT's own tolerance): the two lie on each other, and the curves
+//     are no more exact than that tolerance. Kept is the half where the curve turns from coming nearer to going away; where no half does that (the line turns back on itself, or
+//     its end is the nearest point), the half P is nearer to;
+//  3. if what is left still does not hold it that way: the nearer end, and that is said.
+// WHY IT ENDS: every halving leaves half: log2 (the piece's length / what is asked for) of them, and where no number lies between the two ends nothing is left to halve.
+static Standard_Real snNearest (const TheCurve& C, const IntCurve_ThePolygon2d& thePoly, const gp_Pnt2d& P, const Standard_Real theLow, const Standard_Real theHigh, const Standard_Real TolConf,
+                                int& theHalvings, Standard_Boolean& isHeld, Standard_Real& theRest, Standard_Real& theAsked)
+{
+  theHalvings = 0; isHeld = Standard_False; theRest = 0; theAsked = 0;
+  // half the change of the squared distance along the curve: under 0 the curve comes nearer to P, over 0 it goes away
+  auto aWay = [&] (const Standard_Real u, Standard_Real& theDistance)
+  {
+    gp_Pnt2d Q; gp_Vec2d T;
+    TheCurveTool::D1 (C, u, Q, T);
+    theDistance = Q.Distance (P);
+    return gp_Vec2d (P, Q).Dot (T);
+  };
+  // how far P is from the straight piece between two of the curve's points
+  auto aFar = [&] (const gp_Pnt2d& A, const gp_Pnt2d& B)
+  {
+    const gp_Vec2d d (A, B);
+    const Standard_Real l = d.SquareMagnitude(), t = l > 0 ? Max (0.0, Min (1.0, gp_Vec2d (A, P).Dot (d) / l)) : 0.0;
+    return P.Distance (A.Translated (d * t));
+  };
+  // 1. the nearest piece; the first one begins and the last one ends where the search does
+  const Standard_Integer n = thePoly.NbSegments();
+  Standard_Integer aBest = 0;
+  Standard_Real aLeast = RealLast();
+  auto aPart = [&] (const Standard_Integer k, Standard_Real& a, Standard_Real& b)
+  {
+    if (k < 1 || k > n) return Standard_False;
+    a = k == 1 ? theLow : Max (theLow, thePoly.ApproxParamOnCurve (k, 0.0)); b = k == n ? theHigh : Min (theHigh, thePoly.ApproxParamOnCurve (k, 1.0));
+    return b > a;
+  };
+  for (Standard_Integer k = 1; k <= n; k++)
+  {
+    Standard_Real a, b;
+    if (!aPart (k, a, b)) continue;
+    gp_Pnt2d A, B;
+    thePoly.Segment (k, A, B);
+    if (a != thePoly.ApproxParamOnCurve (k, 0.0)) A = TheCurveTool::Value (C, a);
+    if (b != thePoly.ApproxParamOnCurve (k, 1.0)) B = TheCurveTool::Value (C, b);
+    const Standard_Real aDistance = aFar (A, B);
+    if (aDistance < aLeast) { aLeast = aDistance; aBest = k; }
+  }
+  // 2. one piece halved
+  auto aHalve = [&] (Standard_Real a, Standard_Real b, Standard_Real& theDistance, Standard_Boolean& theHeld, Standard_Real& theLeft, Standard_Real& theWanted)
+  {
+    Standard_Real dA, dB, wA = aWay (a, dA), wB = aWay (b, dB), aGap = Min (dA, dB);
+    gp_Pnt2d A = TheCurveTool::Value (C, a), B = TheCurveTool::Value (C, b);
+    for (;;)
+    {
+      theHeld = wA <= 0 && wB >= 0;
+      theLeft = A.Distance (B);
+      theWanted = aGap > TolConf ? Max (TolConf, Min (srPrecision, aGap)) : TolConf;
+      const Standard_Real m = 0.5 * (a + b);
+      // a piece that does not hold it yet may turn back on itself: its ends are close to each other, yet it is long; the way over its middle counts
+      const gp_Pnt2d M = TheCurveTool::Value (C, m);
+      theLeft = Max (theLeft, A.Distance (M) + M.Distance (B));
+      if (theLeft <= theWanted || !(m > a && m < b)) break;
+      Standard_Real dM;
+      const Standard_Real wM = aWay (m, dM);
+      aGap = Min (aGap, dM);
+      // held: the half where the curve turns from coming nearer to going away; else the half P is nearer to
+      const Standard_Boolean isFirst = theHeld ? wM > 0 : aFar (A, M) <= aFar (M, B);
+      if (isFirst) { b = m; B = M; wB = wM; dB = dM; } else { a = m; A = M; wA = wM; dA = dM; }
+      ++theHalvings;
+    }
+    // held: between the two ends where the way turns, in proportion; 3. else the nearer end
+    const Standard_Real u = !theHeld ? (dA <= dB ? a : b) : wB - wA > 0 ? a + (b - a) * (-wA / (wB - wA)) : 0.5 * (a + b);
+    theDistance = P.Distance (TheCurveTool::Value (C, u));
+    return u;
+  };
+  Standard_Real a = theLow, b = theHigh, aDistance;
+  if (aBest > 0) aPart (aBest, a, b);
+  const Standard_Real anEnd = a, aFarEnd = b;
+  Standard_Real u = aHalve (a, b, aDistance, isHeld, theRest, theAsked);
+  // it stopped at an end of its piece and the line goes on there: the piece beside it on that side as well, and the nearer of the two
+  if (!isHeld && aBest > 0)
+  {
+    const Standard_Boolean isBefore = Abs (u - anEnd) <= Abs (u - aFarEnd);
+    if (aPart (isBefore ? aBest - 1 : aBest + 1, a, b) && (isBefore ? b == anEnd : a == aFarEnd))
+    {
+      Standard_Real d2, r2, w2; Standard_Boolean h2;
+      const Standard_Real u2 = aHalve (a, b, d2, h2, r2, w2);
+      if (d2 <= aDistance) { u = u2; aDistance = d2; isHeld = h2; theRest = r2; theAsked = w2; }
+    }
+  }
+  return u;
+}
+
+static Standard_Real snFind (const TheCurve& C, const IntCurve_ThePolygon2d& thePoly, const gp_Pnt2d& P, const Standard_Real theLow, const Standard_Real theHigh, const Standard_Real TolConf, const char* theWhat)
+{
+  const bool isOn = snMode != 0 && srPrecision > 0;
+  Standard_Real anOld = 0, aNew = 0;
+  const auto aStart = std::chrono::steady_clock::now();
+  if (!isOn || snMode >= 2) anOld = TheProjPCur::FindParameter (C, P, theLow, theHigh, TheCurveTool::EpsX (C));
+  if (!isOn) return anOld;
+  const auto aMiddle = std::chrono::steady_clock::now();
+  int aHalvings = 0; Standard_Boolean isHeld = Standard_False; Standard_Real aRest = 0, anAsked = 0;
+  aNew = snNearest (C, thePoly, P, Min (theLow, theHigh), Max (theLow, theHigh), TolConf, aHalvings, isHeld, aRest, anAsked);
+  ++snAsked; snHalvings += aHalvings; if (aHalvings > snMost) snMost = aHalvings; if (!isHeld) ++snEnds;
+  snNewMs += std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - aMiddle).count();
+  const gp_Pnt2d aNewAt = TheCurveTool::Value (C, aNew);
+  if (std::FILE* f = snFile())
+  {
+    std::fprintf (f, "0046 %s: from (%.5f,%.5f), %d piece(s): 1 the nearest piece; 2 halved %d time(s) until %.8f mm are left, asked for %.8f mm; 3 what is left holds the nearest point: %s", theWhat, P.X(), P.Y(),
+      (int )thePoly.NbSegments(), aHalvings, aRest, anAsked, isHeld ? "YES" : aNew == theLow || aNew == theHigh ? "NO -> the nearer end, the line's own" : "NO -> the nearer end");
+    std::fprintf (f, " -> at %.9g, %.8f mm away\n", aNew, aNewAt.Distance (P));
+  }
+  if (snMode < 2) return aNew;
+  // both: the nearer of the two is the better one; another answer is one farther away than the other by more than OCCT's own tolerance
+  snOldMs += std::chrono::duration<double, std::milli> (aMiddle - aStart).count();
+  const gp_Pnt2d anOldAt = TheCurveTool::Value (C, anOld);
+  const Standard_Real aMore = aNewAt.Distance (P) - anOldAt.Distance (P);
+  // OCCT looks at points between the two parameters, but refines along the whole curve: its answer may lie beyond the part that was asked about
+  const bool isBeyond = anOld < Min (theLow, theHigh) || anOld > Max (theLow, theHigh);
+  if (isBeyond) ++snBeyond; else if (aMore > TolConf) ++snWorse; else if (aMore < -TolConf) ++snBetter;
+  if (Abs (aMore) > TolConf) if (std::FILE* f = snFile())
+    std::fprintf (f, "0046 COMPARED %s%s: %s from (%.5f,%.5f): before at %.9g, %.8f mm away; now at %.9g, %.8f mm away; %.8f mm from each other\n", aMore > 0 ? "THE OLD ONE NEARER" : "the new one nearer", isBeyond ? ", but BEYOND THE PART ASKED ABOUT" : "", theWhat,
+      P.X(), P.Y(), anOld, anOldAt.Distance (P), aNew, aNewAt.Distance (P), anOldAt.Distance (aNewAt));
+  return snMode == 2 ? anOld : aNew;
+}
+#else
+static Standard_Real snFind (const TheCurve& C, const IntCurve_ThePolygon2d&, const gp_Pnt2d& P, const Standard_Real theLow, const Standard_Real theHigh, const Standard_Real, const char*)
+{
+  return TheProjPCur::FindParameter (C, P, theLow, theHigh, TheCurveTool::EpsX (C));
+}
+#endif
+
+//======================================================================
 // Purpose : findIntersect
 //======================================================================
 
@@ -1224,7 +1361,7 @@ Standard_Boolean IntCurve_IntPolyPolyGen::findIntersect(
     {
       gp_Pnt2d aMid, aNear;
       TheCurveTool::D0 (C1, 0.5 * (ParamInfOnCurve1 + ParamSupOnCurve1), aMid);
-      TheCurveTool::D0 (C2, TheProjPCur::FindParameter (C2, aMid, ParamInfOnCurve2, ParamSupOnCurve2, TheCurveTool::EpsX (C2)), aNear);
+      TheCurveTool::D0 (C2, snFind (C2, thePoly2, aMid, ParamInfOnCurve2, ParamSupOnCurve2, TolConf, "the gap"), aNear);
       const Standard_Real aGap = aMid.Distance (aNear);
       const Standard_Boolean isApart = aGap > TolConf;
       if (isApart) aNeeded = Max (TolConf, Min (srPrecision, aGap));
@@ -1263,7 +1400,7 @@ Standard_Boolean IntCurve_IntPolyPolyGen::findIntersect(
       {
         gp_Pnt2d aMid, aNear;
         TheCurveTool::D0 (C1, 0.5 * (ParamInfOnCurve1 + ParamSupOnCurve1), aMid);
-        TheCurveTool::D0 (C2, TheProjPCur::FindParameter (C2, aMid, ParamInfOnCurve2, ParamSupOnCurve2, TheCurveTool::EpsX (C2)), aNear);
+        TheCurveTool::D0 (C2, snFind (C2, thePoly2, aMid, ParamInfOnCurve2, ParamSupOnCurve2, TolConf, "the gap"), aNear);
         aGap = aMid.Distance (aNear);
       }
       // CONDITION 1: precise enough. Two lines are told apart when the errors of both their pieces TOGETHER are under the gap (Intf takes them for meeting within that
@@ -1353,16 +1490,16 @@ Standard_Boolean IntCurve_IntPolyPolyGen::findIntersect(
       }
 
       if(Pos1==IntRes2d_Middle && Pos2!=IntRes2d_Middle) { 
-	      PolyUInf=TheProjPCur::FindParameter( C1,P2,D1.FirstParameter(),D1.LastParameter(),TheCurveTool::EpsX(C1));
+	      PolyUInf=snFind (C1, thePoly1, P2, D1.FirstParameter(), D1.LastParameter(), TolConf, "a stretch's end");
       }
       else if(Pos1!=IntRes2d_Middle && Pos2==IntRes2d_Middle) { 
-	      PolyVInf=TheProjPCur::FindParameter( C2,P1,D2.FirstParameter(),D2.LastParameter(),TheCurveTool::EpsX(C2));
+	      PolyVInf=snFind (C2, thePoly2, P1, D2.FirstParameter(), D2.LastParameter(), TolConf, "a stretch's end");
       }
       else if(Abs(ParamInfOnCurve1-ParamSupOnCurve1) > Abs(ParamInfOnCurve2-ParamSupOnCurve2)) { 
-	      PolyVInf=TheProjPCur::FindParameter( C2,P1,D2.FirstParameter(),D2.LastParameter(),TheCurveTool::EpsX(C2));
+	      PolyVInf=snFind (C2, thePoly2, P1, D2.FirstParameter(), D2.LastParameter(), TolConf, "a stretch's end");
       }
       else { 
-	      PolyUInf=TheProjPCur::FindParameter( C1,P2,D1.FirstParameter(),D1.LastParameter(),TheCurveTool::EpsX(C1));
+	      PolyUInf=snFind (C1, thePoly1, P2, D1.FirstParameter(), D1.LastParameter(), TolConf, "a stretch's end");
       }
       
 
@@ -1405,16 +1542,16 @@ Standard_Boolean IntCurve_IntPolyPolyGen::findIntersect(
 
 
 	      if(Pos1==IntRes2d_Middle && Pos2!=IntRes2d_Middle) { 
-	        PolyUSup=TheProjPCur::FindParameter( C1,P2,D1.FirstParameter(),D1.LastParameter(),TheCurveTool::EpsX(C1));
+	        PolyUSup=snFind (C1, thePoly1, P2, D1.FirstParameter(), D1.LastParameter(), TolConf, "a stretch's end");
 	      }
 	      else if(Pos1!=IntRes2d_Middle && Pos2==IntRes2d_Middle) { 
-	        PolyVSup=TheProjPCur::FindParameter( C2,P1,D2.FirstParameter(),D2.LastParameter(),TheCurveTool::EpsX(C2));
+	        PolyVSup=snFind (C2, thePoly2, P1, D2.FirstParameter(), D2.LastParameter(), TolConf, "a stretch's end");
 	      }
 	      else if(Abs(ParamInfOnCurve1-ParamSupOnCurve1) > Abs(ParamInfOnCurve2-ParamSupOnCurve2)) { 
-	        PolyVSup=TheProjPCur::FindParameter( C2,P1,D2.FirstParameter(),D2.LastParameter(),TheCurveTool::EpsX(C2));
+	        PolyVSup=snFind (C2, thePoly2, P1, D2.FirstParameter(), D2.LastParameter(), TolConf, "a stretch's end");
 	      }
 	      else { 
-	        PolyUSup=TheProjPCur::FindParameter( C1,P2,D1.FirstParameter(),D1.LastParameter(),TheCurveTool::EpsX(C1));
+	        PolyUSup=snFind (C1, thePoly1, P2, D1.FirstParameter(), D1.LastParameter(), TolConf, "a stretch's end");
 	      }
 	
         if(IntImpParGen::DetermineTransition( Pos1,Tan1,Trans1,Pos2,Tan2,Trans2,TolConf)
