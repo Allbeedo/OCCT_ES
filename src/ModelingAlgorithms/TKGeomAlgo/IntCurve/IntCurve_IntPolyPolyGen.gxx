@@ -211,7 +211,100 @@ void IntCurve_IntPolyPolyGen::Perform(const TheCurve&        C1,
     ipPair()       = IpPair();
     ipPair().start = std::chrono::steady_clock::now();
   } // 0027 (debug)
+#ifdef INTCURVE_STOP_SAME_ZONE // 0045: one way, or both of them compared; the one whose answer
+                               // counts runs last
+  if (scMode >= 2 && srPrecision > 0)
+  {
+    std::vector<ScPlace> aPlaces[2];
+    double               aMs[2] = {0, 0};
+    for (int k = 0; k < 2; k++)
+    {
+      scRun = (k == 0) == (scMode == 2); // 2: the old answer counts, 3: the new one
+      if (k > 0)
+      {
+        this->ResetFields();
+        DomainOnCurve1 = D1;
+        DomainOnCurve2 = D2;
+      }
+      const auto aStart = std::chrono::steady_clock::now();
+      Perform(C1, D1, C2, D2, TlConf, Tl, 0, DU, DV);
+      const int w = scRun ? 1 : 0;
+      aMs[w] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - aStart)
+                 .count();
+      for (int p = 1; p <= this->NbPoints(); p++)
+      {
+        const double u = this->Point(p).ParamOnFirst();
+        aPlaces[w].push_back({u, u});
+      }
+      for (int p = 1; p <= this->NbSegments(); p++)
+      {
+        const IntRes2d_IntersectionSegment& q = this->Segment(p);
+        aPlaces[w].push_back(
+          {q.HasFirstPoint() ? q.FirstPoint().ParamOnFirst() : D1.FirstParameter(),
+           q.HasLastPoint() ? q.LastPoint().ParamOnFirst() : D1.LastParameter()});
+      }
+    }
+    // the same answer: as many places, each no farther from the other way's than the precision, in
+    // the view
+    bool isSame = aPlaces[0].size() == aPlaces[1].size();
+    for (size_t k = 0; isSame && k < aPlaces[0].size(); k++)
+    {
+      isSame = TheCurveTool::Value(C1, aPlaces[0][k].from)
+                   .Distance(TheCurveTool::Value(C1, aPlaces[1][k].from))
+                 <= srPrecision
+               && TheCurveTool::Value(C1, aPlaces[0][k].to)
+                      .Distance(TheCurveTool::Value(C1, aPlaces[1][k].to))
+                    <= srPrecision;
+    }
+    ++scPairs;
+    if (!isSame)
+    {
+      ++scOther;
+    }
+    scOldMs += aMs[0];
+    scNewMs += aMs[1];
+    if (std::FILE* f = scFile())
+    {
+      if (!isSame || aMs[1] > 2 * aMs[0] + 1)
+      {
+        const gp_Pnt2d a = TheCurveTool::Value(C1, D1.FirstParameter()),
+                       b = TheCurveTool::Value(C1, D1.LastParameter());
+        std::fprintf(f,
+                     "0045 COMPARED %s: the line from (%.4f,%.4f) to (%.4f,%.4f): before %zu "
+                     "place(s) in %.3f ms, now %zu in %.3f ms; the one before/now used: %s;",
+                     isSame ? "the same" : "DIFFERENT",
+                     a.X(),
+                     a.Y(),
+                     b.X(),
+                     b.Y(),
+                     aPlaces[0].size(),
+                     aMs[0],
+                     aPlaces[1].size(),
+                     aMs[1],
+                     scMode == 2 ? "before" : "now");
+        for (int w = 0; w < 2; w++)
+        {
+          std::fprintf(f, " %s", w == 0 ? "before" : "| now");
+          for (size_t k = 0; k < aPlaces[w].size() && k < 8; k++)
+          {
+            std::fprintf(f,
+                         aPlaces[w][k].from == aPlaces[w][k].to ? " %.6g" : " %.6g..%.6g",
+                         aPlaces[w][k].from,
+                         aPlaces[w][k].to);
+          }
+        }
+        std::fprintf(f, "\n");
+      }
+    }
+  }
+  else
+  {
+    scRun = scMode == 1 && srPrecision > 0;
+    Perform(C1, D1, C2, D2, TlConf, Tl, 0, DU, DV);
+  }
+#else
   Perform(C1, D1, C2, D2, TlConf, Tl, 0, DU, DV);
+#endif
   if (std::FILE* f = ipFile()) // 0027 (debug)
   {
     IpPair&      q = ipPair();
@@ -1212,8 +1305,15 @@ void IntCurve_IntPolyPolyGen::Perform(const TheCurve&        C1,
   int nbsamplesOnC1, nbsamplesOnC2;
   done = false;
 
+#ifdef INTCURVE_STOP_SAME_ZONE
+  if (NbIter > NBITER_MAX_POLYGON && !scRun)
+  {
+    return; // 0045 ends by its own conditions
+  }
+#else
   if (NbIter > NBITER_MAX_POLYGON)
     return;
+#endif
 
   // Number of samples running.
   nbsamplesOnC1 = TheCurveTool::NbSamples(C1, D1.FirstParameter(), D1.LastParameter());
@@ -1231,6 +1331,23 @@ void IntCurve_IntPolyPolyGen::Perform(const TheCurve&        C1,
     nbsamplesOnC1 = (5 * (nbsamplesOnC1 * NbIter)) / 4;
     nbsamplesOnC2 = (5 * (nbsamplesOnC2 * NbIter)) / 4;
   }
+#ifdef INTCURVE_STOP_SAME_ZONE // 0045: as many pieces as were worked out for this stretch
+  if (scRun)
+  {
+    if (scLevels.size() <= (size_t)NbIter)
+    {
+      scLevels.resize(NbIter + 1);
+    }
+    if (NbIter > 0)
+    {
+      nbsamplesOnC1 = scLevels[NbIter].pieces1;
+      nbsamplesOnC2 = scLevels[NbIter].pieces2;
+    }
+    scLevels[NbIter].pieces1 = nbsamplesOnC1;
+    scLevels[NbIter].pieces2 = nbsamplesOnC2;
+    scPoints += nbsamplesOnC1 + nbsamplesOnC2;
+  }
+#endif
 
   NCollection_Handle<IntCurve_ThePolygon2d> aPoly1 =
                                               new IntCurve_ThePolygon2d(C1, nbsamplesOnC1, D1, Tol),
@@ -1590,7 +1707,7 @@ bool IntCurve_IntPolyPolyGen::findIntersect(const TheCurve&              C1,
     // 0028: the same stretch again (both curves, to a thousandth) and the polygons less than twice
     // as precise as the level before: the zone is taken as it is, as OCCT takes it at its last
     // level.
-    if (szOn && NbIter > 0 && NbIter < 16)
+    if (szOn && !scRun && NbIter > 0 && NbIter < 16)
     {
       isSzStop =
         (ParamSupOnCurve1 - ParamInfOnCurve1) >= 0.999 * (D1.LastParameter() - D1.FirstParameter())
@@ -1630,7 +1747,7 @@ bool IntCurve_IntPolyPolyGen::findIntersect(const TheCurve&              C1,
     // gap (within OCCT's own tolerance): they lie on each other, there is nothing to tell apart,
     // the precision is enough. It cannot go on for ever: the levels end at NBITER_MAX_POLYGON as
     // before, and a level more is asked only while the polygons are coarser than the gap.
-    if (sgOn && srPrecision > 0 && NbIter < NBITER_MAX_POLYGON && !isSzStop
+    if (sgOn && !scRun && srPrecision > 0 && NbIter < NBITER_MAX_POLYGON && !isSzStop
         && thePoly1.DeflectionOverEstimation() <= aNeeded
         && thePoly2.DeflectionOverEstimation() <= aNeeded)
     {
@@ -1688,9 +1805,138 @@ bool IntCurve_IntPolyPolyGen::findIntersect(const TheCurve&              C1,
       ++srEnough;
     }
 #endif
-    if (((thePoly1.DeflectionOverEstimation() > aNeeded)
-         || (thePoly2.DeflectionOverEstimation() > aNeeded))
-        && (NbIter < NBITER_MAX_POLYGON) && !isSzStop)
+    bool isDeeperNow = ((thePoly1.DeflectionOverEstimation() > aNeeded)
+                        || (thePoly2.DeflectionOverEstimation() > aNeeded))
+                       && (NbIter < NBITER_MAX_POLYGON) && !isSzStop;
+#ifdef INTCURVE_STOP_SAME_ZONE
+    // 0045: no fixed number of levels. The stretch is searched once more with as many pieces as it
+    // needs, worked out from the sizes at hand. WHY IT ENDS: every round more needs a stretch
+    // shorter than the one before by more than the precision, and once it is no longer than the
+    // precision there is one last round: at most length / precision of them and one.
+    if (scRun)
+    {
+      // how long the stretch is in the view: along the first line's pieces
+      double aLength = 0;
+      for (int k = 1; k <= thePoly1.NbSegments(); k++)
+      {
+        const double a = thePoly1.ApproxParamOnCurve(k, 0.0),
+                     b = thePoly1.ApproxParamOnCurve(k, 1.0);
+        const double aShare =
+          b > a ? (std::min(b, ParamSupOnCurve1) - std::max(a, ParamInfOnCurve1)) / (b - a) : 0.0;
+        if (aShare > 0)
+        {
+          aLength += aShare * TheCurveTool::Value(C1, a).Distance(TheCurveTool::Value(C1, b));
+        }
+      }
+      const double anE1 = thePoly1.DeflectionOverEstimation(),
+                   anE2 = thePoly2.DeflectionOverEstimation();
+      double aGap       = 0;
+      if (sgOn)
+      {
+        gp_Pnt2d aMid, aNear;
+        TheCurveTool::D0(C1, 0.5 * (ParamInfOnCurve1 + ParamSupOnCurve1), aMid);
+        TheCurveTool::D0(C2,
+                         TheProjPCur::FindParameter(C2,
+                                                    aMid,
+                                                    ParamInfOnCurve2,
+                                                    ParamSupOnCurve2,
+                                                    TheCurveTool::EpsX(C2)),
+                         aNear);
+        aGap = aMid.Distance(aNear);
+      }
+      // CONDITION 1: precise enough. Two lines are told apart when the errors of both their pieces
+      // TOGETHER are under the gap (Intf takes them for meeting within that sum). No gap: they lie
+      // on each other, the precision is enough. OCCT's own tolerance is as far as its curves go.
+      const bool   isApart = aGap > TolConf;
+      const double anAllowed =
+        isApart ? std::max(TolConf, std::min(srPrecision, aGap)) : std::max(TolConf, srPrecision);
+      const bool isEnough = anE1 + anE2 <= anAllowed || (anE1 <= TolConf && anE2 <= TolConf);
+      // CONDITION 2: where the lines meet is known as exactly as the caller needs it once the
+      // stretch is no longer than the precision; whether they meet there at all, or only come
+      // close, is not: one last round with the pieces that takes, no more after it.
+      const double aBefore = NbIter > 0 ? scLevels[NbIter].length : 0;
+      const bool   isShort = aLength <= srPrecision;
+      const bool   isLast  = isShort && (NbIter == 0 || aBefore > srPrecision);
+      // CONDITION 3: the round before brought something: the stretch got shorter by more than the
+      // precision
+      const bool isShorter = NbIter == 0 || aBefore - aLength > srPrecision;
+      isDeeperNow          = !isEnough && (isShort ? isLast : isShorter);
+      // how many pieces: the error falls with the square of their number. Now in this stretch x
+      // root (error now / error allowed)
+      int n1 = 0, n2 = 0;
+      if (isDeeperNow)
+      {
+        const double aTimes = std::sqrt((anE1 + anE2) / anAllowed);
+        n1 = (int)std::ceil(scLevels[NbIter].pieces1 * (ParamSupOnCurve1 - ParamInfOnCurve1)
+                            / (D1.LastParameter() - D1.FirstParameter()) * aTimes)
+             + 1;
+        n2 = (int)std::ceil(scLevels[NbIter].pieces2 * (ParamSupOnCurve2 - ParamInfOnCurve2)
+                            / (D2.LastParameter() - D2.FirstParameter()) * aTimes)
+             + 1;
+        if (scLevels.size() <= (size_t)NbIter + 1)
+        {
+          scLevels.resize(NbIter + 2);
+        }
+        scLevels[NbIter + 1].length  = aLength;
+        scLevels[NbIter + 1].pieces1 = n1;
+        scLevels[NbIter + 1].pieces2 = n2;
+      }
+      ++scAsked;
+      if (isDeeperNow)
+      {
+        ++scAgain;
+        scMost    = std::max(scMost, (long)std::max(n1, n2));
+        scDeepest = std::max(scDeepest, (long)NbIter + 1);
+      }
+      else if (!isEnough && !isShort)
+      {
+        ++scCoarse;
+      }
+      if (std::FILE* f = scFile())
+      {
+        std::fprintf(
+          f,
+          "0045: round %d, stretch %.5f mm long, (%.4f,%.4f) to (%.4f,%.4f): 1 precise enough: %s, "
+          "errors together %.8f mm of min(precision %g, gap %.8f) = %.8f allowed; 2 no longer than "
+          "the precision: %s%s; 3 shorter than before by more than the precision: %s%s -> %s",
+          (int)NbIter,
+          aLength,
+          TheCurveTool::Value(C1, ParamInfOnCurve1).X(),
+          TheCurveTool::Value(C1, ParamInfOnCurve1).Y(),
+          TheCurveTool::Value(C1, ParamSupOnCurve1).X(),
+          TheCurveTool::Value(C1, ParamSupOnCurve1).Y(),
+          isEnough ? "YES" : "NO",
+          anE1 + anE2,
+          srPrecision,
+          aGap,
+          anAllowed,
+          isShort ? "YES" : "NO",
+          !isShort ? ""
+          : isLast ? ", for the first time: one last round"
+                   : ", the last round was done",
+          NbIter == 0 ? "the first round"
+          : isShorter ? "YES"
+                      : "NO",
+          NbIter == 0 ? "" : (", " + std::to_string(aBefore) + " mm").c_str(),
+          isDeeperNow           ? "once more, "
+          : isEnough || isShort ? "done\n"
+                                : "done, nothing more to gain\n");
+      }
+      if (std::FILE* f = scFile())
+      {
+        if (isDeeperNow)
+        {
+          std::fprintf(f,
+                       "%d and %d pieces (now %d and %d on the whole)\n",
+                       (int)n1,
+                       (int)n2,
+                       (int)scLevels[NbIter].pieces1,
+                       (int)scLevels[NbIter].pieces2);
+        }
+      }
+    }
+#endif
+    if (isDeeperNow)
     {
 
       IntRes2d_Domain RecursD1(TheCurveTool::Value(C1, ParamInfOnCurve1),
@@ -1750,9 +1996,17 @@ bool IntCurve_IntPolyPolyGen::findIntersect(const TheCurve&              C1,
     }
     else
     {
+      // EngineeringStudio: a zone one of the conditions above (0028, 0030, 0043, 0045) stopped at
+      // is as precise as the caller asked and is taken as it is; OCCT's own way stops above TolConf
+      // only at its last level, and only there is the zone looked at again.
+      bool isTakenAsItIs = NbIter < NBITER_MAX_POLYGON;
+#ifdef INTCURVE_STOP_SAME_ZONE
+      isTakenAsItIs = isTakenAsItIs || scRun;
+#endif
       // Polygons that stop refining above TolConf only bound a candidate zone.
-      if ((thePoly1.DeflectionOverEstimation() > TolConf
-           || thePoly2.DeflectionOverEstimation() > TolConf)
+      if (!isTakenAsItIs
+          && (thePoly1.DeflectionOverEstimation() > TolConf
+              || thePoly2.DeflectionOverEstimation() > TolConf)
           && isZoneSeparated(C1, C2, D2, thePoly1, PolyUInf, PolyUSup, TolConf))
       {
         continue;
