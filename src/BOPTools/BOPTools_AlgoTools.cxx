@@ -64,6 +64,7 @@
 #include <TopTools_MapOfShape.hxx>
 #include <TopTools_MapOfOrientedShape.hxx>
 #include <Message_Report.hxx>
+#include <IntTools_ReadingRules.hxx>
 #include <algorithm>
 
 //
@@ -2092,12 +2093,62 @@ Standard_Boolean FindPointInFace(const TopoDS_Face& aF,
   aProjPL.Perform(aPS);
   aPS=aProjPL.NearestPoint();
   //
+  // EngineeringStudio 0037, #7 (the owner's condition): a round is taken only while it comes nearer to the face than the one before; the point serves when it lies within
+  // the edge's tolerance. WHY IT ENDS: the first round no nearer is the last, and the distance cannot get smaller forever.
+  // Before: at most 15 rounds, and only a point within 1e-12 served.
+  const int aWay37 = IntTools_ReadingRules::Way (7);
+  IntTools_ReadingRules::Record aRecord37 (7);
+  Standard_Boolean aNew37 = Standard_False;
+  Standard_Real aNewDist37 = RealLast();
+  gp_Dir aNewDB37 = aDB;
+  gp_Pnt aNewPOut37;
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    gp_Dir aDir = aDB;
+    Standard_Boolean isPoint = Standard_True;
+    for (Standard_Boolean isNearer = Standard_True; isNearer;)
+    {
+      ++aRecord37.NewLooks;
+      aProj.Perform (gp_Pnt (aPS.XYZ() + aDt * aDir.XYZ()));
+      if (!aProj.IsDone()) { isPoint = Standard_False; break; }
+      const Standard_Real aD = aProj.LowerDistance();
+      isNearer = aD < aNewDist37;
+      if (!isNearer) break;
+      aProjPL.Perform (aProj.NearestPoint());
+      const gp_Pnt aPoint = aProjPL.NearestPoint();
+      const gp_Vec aMove (aPS, aPoint);
+      if (aMove.SquareMagnitude() < anEps) { isPoint = Standard_False; break; }
+      aDir.SetXYZ (aMove.XYZ());
+      aNewDist37 = aD;
+      aNewDB37   = aDir;
+      aNewPOut37 = aPoint;
+      if (aD <= Epsilon (aPM)) break;   // no nearer is possible: a number of the size of the place's own coordinates holds nothing smaller
+    }
+    aNew37 = isPoint && aNewDist37 <= Max (aTolE, Precision::Confusion());
+    aRecord37.NewDone();
+    if (!IntTools_ReadingRules::OldToo (aWay37))
+    {
+      aRecord37.Say (Standard_True, "%s - %.3g mm from the face after %d round(s) (T %.3g)", aNew37 ? "FOUND" : "NOT FOUND", aNewDist37, aRecord37.NewLooks, aTolE);
+      if (aNew37) { aDB = aNewDB37; aPOut = aNewPOut37; }
+      return aNew37;
+    }
+  }
+  auto aCompared37 = [&] (const Standard_Boolean theOld)
+  {
+    if (aWay37 == IntTools_ReadingRules::Off) return theOld;
+    aRecord37.OldLooks = Min (16 - aNbItMax, 15);
+    aRecord37.OldDone();
+    aRecord37.Say (aNew37 == theOld && (!aNew37 || aNewPOut37.Distance (aPOut) <= Max (aTolE, Precision::Confusion())), "%s, %.3g mm from the face; before: %s", aNew37 ? "FOUND" : "NOT FOUND", aNewDist37, theOld ? "FOUND" : "NOT FOUND");
+    if (!IntTools_ReadingRules::UsesNew (aWay37)) return theOld;
+    if (aNew37) { aDB = aNewDB37; aPOut = aNewPOut37; }
+    return aNew37;
+  };
   do {
     aP1.SetXYZ(aPS.XYZ()+aDt*aDB.XYZ());
     //
     aProj.Perform(aP1);
     if (!aProj.IsDone()) {
-      return bRet;
+      return aCompared37 (bRet);
     }
     aPOut = aProj.NearestPoint();
     aDist = aProj.LowerDistance();
@@ -2107,13 +2158,13 @@ Standard_Boolean FindPointInFace(const TopoDS_Face& aF,
     //
     gp_Vec aV(aPS, aPOut);
     if (aV.SquareMagnitude() < anEps) {
-      return bRet;
+      return aCompared37 (bRet);
     }
     aDB.SetXYZ(aV.XYZ());
   } while (aDist > aDTol && --aNbItMax);
   //
   bRet = aDist < aDTol;
-  return bRet;
+  return aCompared37 (bRet);
 }
 //=======================================================================
 //function : MinStep3D

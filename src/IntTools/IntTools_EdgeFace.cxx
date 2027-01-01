@@ -37,6 +37,8 @@
 #include <IntTools_Context.hxx>
 #include <IntTools_FClass2d.hxx>
 #include <IntTools_Range.hxx>
+#include <IntTools_ReadingRules.hxx>
+#include <map>
 #include <IntTools_Tools.hxx>
 #include <Precision.hxx>
 
@@ -67,7 +69,7 @@ static
 //=======================================================================
 Standard_Boolean IntTools_EdgeFace::IsCoincident() 
 {
-  Standard_Integer i, iCnt;
+  Standard_Integer i = 0, iCnt = 0;
   Standard_Real dT, aT, aD, aT1, aT2, aU, aV;
 
   gp_Pnt aP;
@@ -75,6 +77,77 @@ Standard_Boolean IntTools_EdgeFace::IsCoincident()
   gp_Pnt2d aP2d;
   //
   GeomAPI_ProjectPointOnSurf& aProjector=myContext->ProjPS(myFace);
+
+  // EngineeringStudio 0037, #1 (the owner's condition): the two ends, then the middle, then the middle of every half until each piece is straight within the reading's
+  // precision (on a free-form face or a torus: the face beside it as well); every point within T of the face and none outside its border. No at the first that is not.
+  // Before: 24 points moved in from the ends by 1 %, more than half of them within T, three of them asked for the border.
+  const int aWay37 = IntTools_ReadingRules::Way (1);
+  IntTools_ReadingRules::Record aRecord37 (1);
+  Standard_Boolean aNew37 = Standard_False;
+  Standard_Real aFar37 = 0., aFarAt37 = 0.;
+  Standard_Boolean isOut37 = Standard_False;
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    const Standard_Real aFirst = myRange.First(), aLast = myRange.Last();
+    std::map<double, gp_Pnt2d> aPlaces;
+    auto aNear = [&] (double t, Standard_Boolean isInside)
+    {
+      ++aRecord37.NewLooks;
+      aProjector.Perform (myC.Value (t));
+      if (!aProjector.IsDone() || aProjector.NbPoints() == 0) return !isInside;   // an end at the face's border has no place square to it: it says nothing
+      const Standard_Real aDist = aProjector.LowerDistance();
+      if (aDist > aFar37) { aFar37 = aDist; aFarAt37 = t; }
+      if (aDist > myCriteria) return false;
+      Standard_Real u, v;
+      aProjector.LowerDistanceParameters (u, v);
+      aPlaces[t] = gp_Pnt2d (u, v);
+      if (isInside && myContext->FClass2d (myFace).Perform (gp_Pnt2d (u, v)) == TopAbs_OUT) { isOut37 = Standard_True; aFarAt37 = t; return false; }
+      return true;
+    };
+    const GeomAbs_SurfaceType aKind = myS.GetType();
+    const Standard_Boolean isPlain = aKind == GeomAbs_Plane || aKind == GeomAbs_Cylinder || aKind == GeomAbs_Cone || aKind == GeomAbs_Sphere;
+    std::function<bool (double, double, double)> aFaceStraight;
+    if (!isPlain)
+      aFaceStraight = [&] (double a, double m, double b)
+      {
+        // the face turns away from its direction at the middle by no more than the precision over half the piece
+        const std::map<double, gp_Pnt2d>::const_iterator ia = aPlaces.find (a), im = aPlaces.find (m), ib = aPlaces.find (b);
+        if (ia == aPlaces.end() || im == aPlaces.end() || ib == aPlaces.end()) return true;
+        gp_Pnt p[3];
+        gp_Vec n[3];
+        const gp_Pnt2d aPlace[3] = {ia->second, im->second, ib->second};
+        for (int k = 0; k < 3; ++k)
+        {
+          gp_Vec du, dv;
+          myS.D1 (aPlace[k].X(), aPlace[k].Y(), p[k], du, dv);
+          n[k] = du.Crossed (dv);
+          if (n[k].Magnitude() <= gp::Resolution()) return true;
+          n[k].Normalize();
+        }
+        const Standard_Real aHalf = p[0].Distance (p[2]) / 2.;
+        return n[0].Crossed (n[1]).Magnitude() * aHalf <= IntTools_ReadingRules::P() && n[2].Crossed (n[1]).Magnitude() * aHalf <= IntTools_ReadingRules::P();
+      };
+    int aLooks = 0;
+    aNew37 = aNear (aFirst, Standard_False) && aNear (aLast, Standard_False)
+          && IntTools_ReadingRules::Halve (IntTools_ReadingRules::PathOf (myC, aFirst, aLast, IntTools_ReadingRules::P()), [&] (double t) { return aNear (t, Standard_True); }, aFaceStraight, nullptr, aLooks);
+    aRecord37.NewDone();
+    if (!IntTools_ReadingRules::OldToo (aWay37))
+    {
+      aRecord37.Say (Standard_True, "edge on face, kinds %d and %d: %s - every point looked at within T %.3g mm: %s, the farthest %.3g mm off; %s at %.6g", (int)myC.GetType(), (int)aKind,
+                     aNew37 ? "LIES ON IT" : "DOES NOT (searched on)", myCriteria, aNew37 ? "YES" : "NO", aFar37, isOut37 ? "outside the border" : "the farthest", aFarAt37);
+      return aNew37;
+    }
+  }
+
+  auto aCompared37 = [&] (const Standard_Boolean theOld)
+  {
+    if (aWay37 == IntTools_ReadingRules::Off) return theOld;
+    aRecord37.OldLooks = i + (theOld ? 0 : 1);
+    aRecord37.OldDone();
+    aRecord37.Say (aNew37 == theOld, "edge on face, kinds %d and %d: %s, the farthest %.3g mm off (T %.3g), %s at %.6g; before: %s, %d point(s) within T", (int)myC.GetType(), (int)myS.GetType(),
+                   aNew37 ? "LIES ON IT" : "DOES NOT", aFar37, myCriteria, isOut37 ? "outside the border" : "the farthest", aFarAt37, theOld ? "LIES ON IT" : "DOES NOT", (int)iCnt);
+    return IntTools_ReadingRules::UsesNew (aWay37) ? aNew37 : theOld;
+  };
 
   Standard_Integer aNbSeg=23;
   if (myC.GetType() == GeomAbs_Line &&
@@ -110,7 +183,7 @@ Standard_Boolean IntTools_EdgeFace::IsCoincident()
     aD=aProjector.LowerDistance();
     if (aD > myCriteria) {
       if (aD > 100. * myCriteria)
-        return Standard_False;
+        return aCompared37 (Standard_False);
       else
         continue;
     }
@@ -142,14 +215,14 @@ Standard_Boolean IntTools_EdgeFace::IsCoincident()
     aState = aClass2d.Perform(aP2d);
     
     if(aState == TopAbs_OUT)
-      return Standard_False;
+      return aCompared37 (Standard_False);
 
     if(i != 0)
       isClassified = Standard_True;
   }
   //
   const Standard_Real aCoeff=(Standard_Real)iCnt/((Standard_Real)aNbSeg+1);
-  return (aCoeff > aTresh);
+  return aCompared37 (aCoeff > aTresh);
 }
 //=======================================================================
 //function : CheckData

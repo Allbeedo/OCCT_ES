@@ -45,6 +45,8 @@ IntTools_PntOn2Faces.cxx
 IntTools_PntOn2Faces.hxx
 IntTools_PntOnFace.cxx
 IntTools_PntOnFace.hxx
+IntTools_ReadingRules.cxx
+IntTools_ReadingRules.hxx
 IntTools_Range.cxx
 IntTools_Range.hxx
 IntTools_Root.cxx
