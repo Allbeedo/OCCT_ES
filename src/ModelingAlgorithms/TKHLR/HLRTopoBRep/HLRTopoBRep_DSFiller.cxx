@@ -67,6 +67,68 @@
 #include <TopoDS_Vertex.hxx>
 #include <gp_Vec.hxx>
 
+// 0029: with the flag set on this thread (our drawing reading only), an edge whose tangent makes
+// the same angle with the view all along it (a straight line, one seen as a point too, a circle
+// seen along its axis) has no place where its projection turns back: nothing is refined. Without
+// the flag as before: every one of its 199 inner samples counts as a least and is refined in 80
+// steps — refused at its end, or on an edge seen as a point cut there.
+#include <Standard_Macro.hxx>
+#include <chrono>
+#include <cmath>
+
+namespace
+{
+thread_local bool   foldsSkip  = false;
+thread_local long   foldsAsked = 0, foldsSkipped = 0, foldsRefined = 0;
+thread_local double foldsSeconds = 0;
+thread_local long   foldsSteps   = 0;                 // 0031
+thread_local long outlineFaces = 0, outlineFound = 0; // 0031 (log only): curved faces whose outline
+                                                      // was looked for, those that have one
+thread_local double outlineSeconds = 0, outlineInsert = 0, outlineLongest = 0;
+
+struct FoldsTimer
+{
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+
+  ~FoldsTimer()
+  {
+    foldsSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  }
+};
+} // namespace
+
+extern "C" Standard_EXPORT void HLRTopoBRep_SetSkipConstantFolds(int theIsOn)
+{
+  foldsSkip = theIsOn != 0;
+  if (foldsSkip)
+  {
+    foldsAsked = foldsSkipped = foldsRefined = foldsSteps = 0;
+    foldsSeconds                                          = 0;
+    outlineFaces = outlineFound = 0;
+    outlineSeconds = outlineInsert = outlineLongest = 0;
+  }
+}
+
+extern "C" Standard_EXPORT void HLRTopoBRep_FoldsCounted(long* theCounts, double* theSeconds)
+{
+  theCounts[0] = foldsAsked;
+  theCounts[1] = foldsSkipped;
+  theCounts[2] = foldsRefined;
+  *theSeconds  = foldsSeconds;
+}
+
+// 0031 (log only): the steps the refining took; the curved faces whose outline was looked for and
+// found, the seconds of looking, of putting them in, and the longest one face took.
+extern "C" Standard_EXPORT void HLRTopoBRep_OutlinesTimed(long* theCounts, double* theSeconds)
+{
+  theCounts[0]  = foldsSteps;
+  theCounts[1]  = outlineFaces;
+  theCounts[2]  = outlineFound;
+  theSeconds[0] = outlineSeconds;
+  theSeconds[1] = outlineInsert;
+  theSeconds[2] = outlineLongest;
+}
+
 //=======================================================================
 // function : followsWalkedPoints
 // purpose  : whether a curve fitted to the points walked along a contour stays
@@ -160,13 +222,25 @@ void HLRTopoBRep_DSFiller::Insert(
         Domain  = BRT.GetTopolTool();
         Surface = BRT.GetSurface();
       }
+      const auto t0 = std::chrono::steady_clock::now(); // 0031 (log only)
       FO.Perform(Surface, Domain);
+      const auto t1 = std::chrono::steady_clock::now();
       if (FO.IsDone())
       {
         if (!FO.IsEmpty())
         {
           InsertFace(f, S1, FO, DS, withPCurve);
         }
+      }
+      if (foldsSkip && Surface->GetType() != GeomAbs_Plane)
+      {
+        const double looked = std::chrono::duration<double>(t1 - t0).count();
+        outlineFaces++;
+        outlineFound += FO.IsDone() && !FO.IsEmpty();
+        outlineSeconds += looked;
+        outlineLongest = std::max(outlineLongest, looked);
+        outlineInsert +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
       }
       if (nbIso != 0)
       {
@@ -176,50 +250,6 @@ void HLRTopoBRep_DSFiller::Insert(
     ex.Next();
   }
   ProcessEdges(DS);
-}
-
-// 0029: with the flag set on this thread (our drawing reading only), an edge whose tangent makes
-// the same angle with the view all along it (a straight line, one seen as a point too, a circle
-// seen along its axis) has no place where its projection turns back: nothing is refined. Without
-// the flag as before: every one of its 199 inner samples counts as a least and is refined in 80
-// steps — refused at its end, or on an edge seen as a point cut there.
-#include <Standard_Macro.hxx>
-#include <chrono>
-#include <cmath>
-
-namespace
-{
-thread_local bool   foldsSkip  = false;
-thread_local long   foldsAsked = 0, foldsSkipped = 0, foldsRefined = 0;
-thread_local double foldsSeconds = 0;
-
-struct FoldsTimer
-{
-  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-
-  ~FoldsTimer()
-  {
-    foldsSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-  }
-};
-} // namespace
-
-extern "C" Standard_EXPORT void HLRTopoBRep_SetSkipConstantFolds(int theIsOn)
-{
-  foldsSkip = theIsOn != 0;
-  if (foldsSkip)
-  {
-    foldsAsked = foldsSkipped = foldsRefined = 0;
-    foldsSeconds                             = 0;
-  }
-}
-
-extern "C" Standard_EXPORT void HLRTopoBRep_FoldsCounted(long* theCounts, double* theSeconds)
-{
-  theCounts[0] = foldsAsked;
-  theCounts[1] = foldsSkipped;
-  theCounts[2] = foldsRefined;
-  *theSeconds  = foldsSeconds;
 }
 
 //=======================================================================
@@ -282,6 +312,16 @@ static std::vector<Contap_Point> foldsOf(const TopoDS_Edge& E, const gp_Vec& D)
     foldsRefined++; // 0029
     for (int it = 0; it < 80; it++)
     {
+      if (foldsSkip) // 0031: only until it is known: the tangent runs along the view here (the test
+                     // below), or the place is known to OCCT's own tolerance
+      {
+        foldsSteps++;
+        if (across((lo + hi) / 2) <= 1e-6
+            || C->Value(lo).Distance(C->Value(hi)) <= Precision::Confusion())
+        {
+          break;
+        }
+      }
       const double m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
       if (across(m1) < across(m2))
       {
