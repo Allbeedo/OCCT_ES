@@ -20,6 +20,22 @@
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <math_KronrodSingleIntegration.hxx>
+
+// EngineeringStudio DEBUG (native/occt-patches/0020): with ES_DBG_GK=<file>, each face's boundary curve and each span of it integrated here
+// is logged — the span, the Kronrod points, the tolerance, the iterations, the errors, the value and the time — beside the Gauss–Kronrod
+// loop's own lines (math_KronrodSingleIntegration.cxx). Nothing it logs changes what is computed.
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+namespace
+{
+  FILE* vinertLog()
+  {
+    static FILE* const f = [] { const char* p = std::getenv("ES_DBG_GK"); return p != nullptr && *p != 0 ? std::fopen(p, "a") : nullptr; }();
+    return f;
+  }
+  double vinertNow() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+}
 #include <TColStd_Array1OfBoolean.hxx>
 #include <TColStd_HArray1OfReal.hxx>
 
@@ -359,6 +375,12 @@ Standard_Real BRepGProp_VinertGK::PrivatePerform
     BRepGProp_TFunction aTFunc (theSurface, loc, IsByPoint, theCoeffs, aUMin, aCrvTol);
 
     theSurface.GetTKnots(aTMin, aTMax, aTKnots);
+    if (FILE* f = vinertLog())
+    {
+      std::fprintf(f, "%.3f VinertGK: a boundary curve [%.12g, %.12g], %d span(s), tolerance %.3g, curve tolerance %.3g, at most %d iteration(s)\n",
+                   vinertNow(), aTMin, aTMax, aTKnots->Length() - 1, theTolerance, aCrvTol, aNbMaxIter);
+      std::fflush(f);
+    }
 
     Standard_Integer              iU             = aTKnots->Upper();
     Standard_Integer              aNbTIntervals  = aTKnots->Length() - 1;
@@ -410,7 +432,15 @@ Standard_Real BRepGProp_VinertGK::PrivatePerform
         aTFunc.SetNbKronrodPoints(aNbPnts);
         aTFunc.Init();
         aTFunc.SetTolerance(aCrvTol/(aT2-aT1));
+        const double aVinertStart = vinertNow();
         anIntegral.Perform(aTFunc, aT1, aT2, aNbPnts, aTolSpan, aNbMaxIter);
+        if (FILE* f = vinertLog())
+        {
+          std::fprintf(f, "%.3f VinertGK: value %d, span [%.12g, %.12g], %d point(s), tolerance %.3g: done %d, %d iteration(s), error %.3g (absolute %.3g), value %.12g, %.3f s\n",
+                       vinertNow(), k, aT1, aT2, aNbPnts, aTolSpan, anIntegral.IsDone() ? 1 : 0, anIntegral.NbIterReached(),
+                       anIntegral.ErrorReached(), anIntegral.AbsolutError(), anIntegral.IsDone() ? anIntegral.Value() : 0., vinertNow() - aVinertStart);
+          std::fflush(f);
+        }
 
         if (!anIntegral.IsDone()) {
           myErrorReached = -1.;
