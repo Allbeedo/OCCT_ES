@@ -64,6 +64,9 @@
 #include <TopoDS_Edge.hxx>
 #include <gp_Elips.hxx>
 #include <ApproxInt_KnotTools.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <IntTools_ReadingRules.hxx>
+#include <vector>
 
 static void Parameters(const occ::handle<GeomAdaptor_Surface>&,
                        const occ::handle<GeomAdaptor_Surface>&,
@@ -1115,14 +1118,83 @@ reapprox:;
 
           aTwoPIdiv17 = 2. * M_PI / 17.;
 
+          // EngineeringStudio 0037, #6 (the owner's condition): a closed circle or ellipse two
+          // surfaces meet along is kept when a point of it lies on both faces; it is looked at in
+          // halves, quarters, ... until one does or the pieces are no longer than the reading's
+          // precision: a shorter stretch on both is what the reading cannot see. WHY IT ENDS: every
+          // round halves the pieces. Before: 18 points, a stretch shorter than a 17th of the turn
+          // could be missed.
+          const int                     aWay37 = IntTools_ReadingRules::Way(6);
+          IntTools_ReadingRules::Record aRecord37(6);
+          bool                          aNew37   = false;
+          double                        aNewAt37 = 0.;
+          if (aWay37 != IntTools_ReadingRules::Off)
+          {
+            Tol                  = Precision::Confusion();
+            const double aLeast  = GeomAdaptor_Curve(newc).Resolution(IntTools_ReadingRules::P());
+            auto         aOnBoth = [&](const double t) {
+              ++aRecord37.NewLooks;
+              Parameters(myHS1, myHS2, newc->Value(t), u1, v1, u2, v2);
+              aNewAt37 = t;
+              return dom1->Classify(gp_Pnt2d(u1, v1), Tol) != TopAbs_OUT
+                     && dom2->Classify(gp_Pnt2d(u2, v2), Tol) != TopAbs_OUT;
+            };
+            aNew37        = aOnBoth(0.);
+            double aPiece = 2. * M_PI;
+            for (int aPieces = 1; !aNew37 && aPiece > aLeast; aPieces *= 2, aPiece /= 2.)
+            {
+              for (int m = 0; m < aPieces && !aNew37; ++m)
+              {
+                aNew37 = aOnBoth((m + 0.5) * aPiece);
+              }
+            }
+            aRecord37.NewDone();
+            if (IntTools_ReadingRules::OldToo(aWay37))
+            {
+              bool isOld = false;
+              for (j = 0; j <= 17 && !isOld; ++j)
+              {
+                ++aRecord37.OldLooks;
+                Parameters(myHS1, myHS2, newc->Value(j * aTwoPIdiv17), u1, v1, u2, v2);
+                isOld = dom1->Classify(gp_Pnt2d(u1, v1), Tol) != TopAbs_OUT
+                        && dom2->Classify(gp_Pnt2d(u2, v2), Tol) != TopAbs_OUT;
+              }
+              aRecord37.OldDone();
+              aRecord37.Say(aNew37 == isOld,
+                            "%s: %s%s, at %.6g; before: %s",
+                            typl == IntPatch_Circle ? "circle" : "ellipse",
+                            aNew37 ? "KEPT" : "LEFT OUT",
+                            aNew37 ? "" : ", no point on both in pieces of P",
+                            aNewAt37,
+                            isOld ? "KEPT" : "LEFT OUT");
+              if (!IntTools_ReadingRules::UsesNew(aWay37))
+              {
+                aNew37 = isOld;
+              }
+            }
+            else
+            {
+              aRecord37.Say(true,
+                            "%s: %s, at %.6g",
+                            typl == IntPatch_Circle ? "circle" : "ellipse",
+                            aNew37 ? "KEPT, a point lies on both faces"
+                                   : "LEFT OUT, no point on both in pieces no longer than P",
+                            aNewAt37);
+            }
+            if (!aNew37)
+            {
+              continue; // the next part, as when none of the 18 points lay on both
+            }
+          }
+
           for (j = 0; j <= 17; j++)
           {
             gp_Pnt ptref(newc->Value(j * aTwoPIdiv17));
             Tol = Precision::Confusion();
 
             Parameters(myHS1, myHS2, ptref, u1, v1, u2, v2);
-            ok = (dom1->Classify(gp_Pnt2d(u1, v1), Tol) != TopAbs_OUT);
-            if (ok)
+            ok = aNew37 || (dom1->Classify(gp_Pnt2d(u1, v1), Tol) != TopAbs_OUT);
+            if (ok && !aNew37)
             {
               ok = (dom2->Classify(gp_Pnt2d(u2, v2), Tol) != TopAbs_OUT);
             }
@@ -2252,6 +2324,53 @@ bool ParameterOutOfBoundary(const double                         theParameter,
   aSurf2->Bounds(u1, u2, v1, v2);
   aPrj2.Init(aSurf2, u1, u2, v1, v2);
 
+  // EngineeringStudio 0037, #8 (the owner's condition): the place is moved once, by the join's
+  // tolerance along the curve: off the border of one of the faces there it is taken, else not.
+  // Before: 12 steps of a tenth of the tolerance, added to the curve's parameter whatever a
+  // parameter is long.
+  const int                     aWay37 = IntTools_ReadingRules::Way(8);
+  IntTools_ReadingRules::Record aRecord37(8);
+  bool                          aNew37    = false;
+  double                        aNewPar37 = theParameter;
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    const double aStep =
+      GeomAdaptor_Curve(theCurve).Resolution(std::max(theTol, Precision::Confusion()));
+    const double aMoved = bIncreasePar ? theParameter + aStep : theParameter - aStep;
+    const gp_Pnt aPoint = theCurve->Value(aMoved);
+    auto         aOff = [&](GeomAPI_ProjectPointOnSurf& theProjector, const TopoDS_Face& theFace) {
+      theProjector.Perform(aPoint);
+      if (!theProjector.IsDone() || theProjector.NbPoints() == 0)
+      {
+        return false;
+      }
+      double u, v;
+      theProjector.LowerDistanceParameters(u, v);
+      return aContext->StatePointFace(theFace, gp_Pnt2d(u, v)) != TopAbs_ON;
+    };
+    aRecord37.NewLooks = 1;
+    aNew37             = aOff(aPrj1, theFace1) || aOff(aPrj2, theFace2);
+    if (aNew37)
+    {
+      aNewPar37 =
+        bIncreasePar ? std::min(aMoved, theOtherParameter) : std::max(aMoved, theOtherParameter);
+    }
+    aRecord37.NewDone();
+    if (!IntTools_ReadingRules::OldToo(aWay37))
+    {
+      aRecord37.Say(true,
+                    "from %.9g by T %.3g mm: %s",
+                    theParameter,
+                    theTol,
+                    aNew37 ? "OFF THE BORDER, taken" : "STILL ON IT, not moved");
+      if (aNew37)
+      {
+        theNewParameter = aNewPar37;
+      }
+      return aNew37;
+    }
+  }
+
   while (aState == TopAbs_ON)
   {
     if (bIncreasePar)
@@ -2308,6 +2427,24 @@ bool ParameterOutOfBoundary(const double                         theParameter,
       {
         theNewParameter = theOtherParameter;
       }
+    }
+  }
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    aRecord37.OldLooks = iter;
+    aRecord37.OldDone();
+    aRecord37.Say(aNew37 == bIsComputed,
+                  "from %.9g by T %.3g mm: %s, %.9g; before: %s, %.9g",
+                  theParameter,
+                  theTol,
+                  aNew37 ? "OFF THE BORDER" : "STILL ON IT",
+                  aNewPar37,
+                  bIsComputed ? "OFF THE BORDER" : "STILL ON IT",
+                  theNewParameter);
+    if (IntTools_ReadingRules::UsesNew(aWay37))
+    {
+      theNewParameter = aNewPar37;
+      bIsComputed     = aNew37;
     }
   }
   return bIsComputed;
@@ -2915,6 +3052,72 @@ double FindMaxDistance(const occ::handle<Geom_Curve>&       theCurve,
   int    aNbS;
   double aT1, aT2, aDt, aD, aDMax, anEps;
   //
+  // EngineeringStudio 0037, #3 (the owner's condition): the farthest point of a curve from its
+  // face, piece by piece, each straight within the reading's precision, down to the resolution of
+  // the face's tolerance T; then in the halves of the piece it lies in, as long as they have one
+  // farther by more than T. WHY IT ENDS: halves that have none farther by more than T are the last;
+  // every round halves the one piece, down to T. Before: 11 pieces, each to a ten thousandth of
+  // itself.
+  const int                     aWay37 = IntTools_ReadingRules::Way(3);
+  IntTools_ReadingRules::Record aRecord37(3);
+  double                        aNew37 = 0.;
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    const GeomAdaptor_Curve aCurve(theCurve, theFirst, theLast);
+    std::vector<double>     aCuts;
+    int                     aLooks = 0;
+    IntTools_ReadingRules::Halve(
+      IntTools_ReadingRules::PathOf(aCurve, theFirst, theLast, IntTools_ReadingRules::P()),
+      nullptr,
+      nullptr,
+      &aCuts,
+      aLooks);
+    const double aT37   = std::max(BRep_Tool::Tolerance(theFace), Precision::Confusion()),
+                 aLeast = aCurve.Resolution(aT37);
+    int                         aRounds37  = 0;
+    GeomAPI_ProjectPointOnSurf& aProjector = theContext->ProjPS(theFace);
+    double aA37 = theFirst, aB37 = theLast, aBefore37 = 0.; // the piece the farthest lies in
+    for (size_t k = 0; k + 1 < aCuts.size(); ++k)
+    {
+      const double aD37 = FindMaxDistance(theCurve, aCuts[k], aCuts[k + 1], aProjector, aLeast);
+      if (aD37 > aNew37)
+      {
+        aNew37 = aD37;
+        aA37   = aCuts[k];
+        aB37   = aCuts[k + 1];
+      }
+    }
+    aRecord37.NewLooks = (int)aCuts.size() - 1;
+    do
+    {
+      aBefore37 = aNew37;
+      ++aRounds37;
+      const double aM37 = (aA37 + aB37) / 2.;
+      const double aD1  = FindMaxDistance(theCurve, aA37, aM37, aProjector, aLeast),
+                   aD2  = FindMaxDistance(theCurve, aM37, aB37, aProjector, aLeast);
+      aNew37            = std::max(aNew37, std::max(aD1, aD2));
+      if (aD1 > aD2)
+      {
+        aB37 = aM37;
+      }
+      else
+      {
+        aA37 = aM37;
+      }
+      aRecord37.NewLooks += 2;
+    } while (aNew37 > aBefore37 + aT37 && aB37 - aA37 > aLeast);
+    aRecord37.NewDone();
+    if (!IntTools_ReadingRules::OldToo(aWay37))
+    {
+      aRecord37.Say(true,
+                    "a section curve from its face, %d piece(s) to begin with, %d round(s) in the "
+                    "piece it lies in: at most %.3g mm",
+                    (int)aCuts.size() - 1,
+                    aRounds37,
+                    aNew37);
+      return aNew37;
+    }
+  }
   aNbS  = 11;
   aDt   = (theLast - theFirst) / aNbS;
   aDMax = 0.;
@@ -2936,6 +3139,21 @@ double FindMaxDistance(const occ::handle<Geom_Curve>&       theCurve,
     if (aD > aDMax)
     {
       aDMax = aD;
+    }
+  }
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    aRecord37.OldLooks = aNbS;
+    aRecord37.OldDone();
+    const double aTolF = std::max(BRep_Tool::Tolerance(theFace), Precision::Confusion());
+    aRecord37.Say(std::abs(aNew37 - aDMax) <= aTolF,
+                  "a section curve from its face: at most %.3g mm; before %.3g mm (T %.3g)",
+                  aNew37,
+                  aDMax,
+                  aTolF);
+    if (IntTools_ReadingRules::UsesNew(aWay37))
+    {
+      return aNew37;
     }
   }
   //
@@ -3065,6 +3283,78 @@ bool CheckPCurve(const occ::handle<Geom2d_Curve>&     aPC,
     vmax += aPer * nshift;
   }
   //
+  // EngineeringStudio 0037, #5 (the owner's condition): a curve of poles lies inside their hull:
+  // with every pole inside the face's limits the curve is, and nothing is looked at. Else its
+  // middle, then the middle of every half until each piece is straight; outside is what lies
+  // farther out than the reading's precision on this face. Before: 23 points between two knots,
+  // outside from 1 % of the face's width on.
+  const int                     aWay37 = IntTools_ReadingRules::Way(5);
+  IntTools_ReadingRules::Record aRecord37(5);
+  bool                          aNew37   = true;
+  bool                          isHull37 = false;
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    const BRepAdaptor_Surface& aFaceSurface = theCtx->SurfaceAdaptor(aFace);
+    const double               aTolU =
+      std::max(aFaceSurface.UResolution(IntTools_ReadingRules::P()), Precision::PConfusion());
+    const double aTolV =
+      std::max(aFaceSurface.VResolution(IntTools_ReadingRules::P()), Precision::PConfusion());
+    auto aInside = [&](const gp_Pnt2d& p) {
+      return umin - p.X() <= aTolU && p.X() - umax <= aTolU && vmin - p.Y() <= aTolV
+             && p.Y() - vmax <= aTolV;
+    };
+    const occ::handle<Geom2d_BSplineCurve> aPoles = occ::handle<Geom2d_BSplineCurve>::DownCast(aPC);
+    if (!aPoles.IsNull())
+    {
+      isHull37 = true;
+      for (int k = 1; k <= aPoles->NbPoles() && isHull37; ++k)
+      {
+        isHull37 = aInside(aPoles->Pole(k));
+      }
+    }
+    if (!isHull37)
+    {
+      const Geom2dAdaptor_Curve aCurve2d(aPC);
+      auto                      aLook = [&](double t) { return aInside(aPC->Value(t)) != false; };
+      aRecord37.NewLooks              = 2;
+      aNew37 =
+        aLook(fp) && aLook(lp)
+        && IntTools_ReadingRules::Halve(IntTools_ReadingRules::PathOf(aCurve2d, aTolU, aTolV),
+                                        aLook,
+                                        nullptr,
+                                        nullptr,
+                                        aRecord37.NewLooks);
+    }
+    aRecord37.NewDone();
+    if (!IntTools_ReadingRules::OldToo(aWay37))
+    {
+      aRecord37.Say(true,
+                    "allowed outside %.3g × %.3g of the face's %.3g × %.3g: %s%s",
+                    aTolU,
+                    aTolV,
+                    umax - umin,
+                    vmax - vmin,
+                    aNew37 ? "INSIDE" : "OUTSIDE",
+                    isHull37 ? ", every pole inside" : "");
+      return aNew37;
+    }
+  }
+  auto aCompared37 = [&](const bool theOld, const int theLooks) {
+    if (aWay37 == IntTools_ReadingRules::Off)
+    {
+      return theOld;
+    }
+    aRecord37.OldLooks = theLooks;
+    aRecord37.OldDone();
+    aRecord37.Say(aNew37 == theOld,
+                  "%s%s; before: %s (outside from %.3g × %.3g on)",
+                  aNew37 ? "INSIDE" : "OUTSIDE",
+                  isHull37 ? ", every pole inside" : "",
+                  theOld ? "INSIDE" : "OUTSIDE",
+                  tolU,
+                  tolV);
+    return IntTools_ReadingRules::UsesNew(aWay37) ? aNew37 : theOld;
+  };
   //--------------------------------------------------------
   bool     bRet;
   int      j, aNbIntervals;
@@ -3091,11 +3381,11 @@ bool CheckPCurve(const occ::handle<Geom2d_Curve>&     aPC,
       aP2D.Coord(u, v);
       if (umin - u > tolU || u - umax > tolU || vmin - v > tolV || v - vmax > tolV)
       {
-        return bRet;
+        return aCompared37(bRet, (j - 1) * (NPoints - 1) + i);
       }
     }
   }
-  return !bRet;
+  return aCompared37(!bRet, aNbIntervals * (NPoints - 1));
 }
 
 //=================================================================================================

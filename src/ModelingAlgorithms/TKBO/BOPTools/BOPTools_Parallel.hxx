@@ -21,6 +21,7 @@
 #include <OSD_Thread.hxx>
 
 #include <mutex>
+#include <IntTools_ReadingRules.hxx>
 
 //! Implementation of Functors/Starters
 class BOPTools_Parallel
@@ -31,13 +32,17 @@ class BOPTools_Parallel
   public:
     //! Constructor.
     explicit Functor(TypeSolverVector& theSolverVec)
-        : mySolvers(theSolverVec)
+        : mySolvers(theSolverVec),
+          myRules37(IntTools_ReadingRules::Current())
     {
     }
 
     //! Defines functor interface.
     void operator()(const int theIndex) const
     {
+      const IntTools_ReadingRules::Here aHere37(
+        myRules37); // EngineeringStudio 0037: a worker decides as the thread that asked for the
+                    // join
       typename TypeSolverVector::value_type& aSolver = mySolvers[theIndex];
       aSolver.Perform();
     }
@@ -47,7 +52,8 @@ class BOPTools_Parallel
     Functor& operator=(const Functor&) = delete;
 
   private:
-    TypeSolverVector& mySolvers;
+    TypeSolverVector&                  mySolvers;
+    const IntTools_ReadingRules::Value myRules37;
   };
 
   //! Functor storing map of thread id -> algorithm context
@@ -57,7 +63,8 @@ class BOPTools_Parallel
   public:
     //! Constructor
     explicit ContextFunctor(TypeSolverVector& theVector)
-        : mySolverVector(theVector)
+        : mySolverVector(theVector),
+          myRules37(IntTools_ReadingRules::Current())
     {
     }
 
@@ -91,6 +98,9 @@ class BOPTools_Parallel
     //! Defines functor interface
     void operator()(const int theIndex) const
     {
+      const IntTools_ReadingRules::Here aHere37(
+        myRules37); // EngineeringStudio 0037: a worker decides as the thread that asked for the
+                    // join
       const opencascade::handle<TypeContext>& aContext = GetThreadContext();
       typename TypeSolverVector::value_type&  aSolver  = mySolverVector[theIndex];
 
@@ -104,6 +114,7 @@ class BOPTools_Parallel
 
   private:
     TypeSolverVector&                                                                mySolverVector;
+    const IntTools_ReadingRules::Value                                               myRules37;
     mutable NCollection_DataMap<Standard_ThreadId, opencascade::handle<TypeContext>> myContextMap;
     mutable std::mutex                                                               myMutex;
   };
@@ -117,6 +128,7 @@ class BOPTools_Parallel
     explicit ContextFunctor2(TypeSolverVector&               theVector,
                              const OSD_ThreadPool::Launcher& thePoolLauncher)
         : mySolverVector(theVector),
+          myRules37(IntTools_ReadingRules::Current()),
           myContextArray(thePoolLauncher.LowerThreadIndex(), thePoolLauncher.UpperThreadIndex())
     {
     }
@@ -132,6 +144,9 @@ class BOPTools_Parallel
     //! Defines functor interface with serialized thread index.
     void operator()(int theThreadIndex, int theIndex) const
     {
+      const IntTools_ReadingRules::Here aHere37(
+        myRules37); // EngineeringStudio 0037: a worker decides as the thread that asked for the
+                    // join
       opencascade::handle<TypeContext>& aContext = myContextArray.ChangeValue(theThreadIndex);
       if (aContext.IsNull())
       {
@@ -148,6 +163,7 @@ class BOPTools_Parallel
 
   private:
     TypeSolverVector&                                            mySolverVector;
+    const IntTools_ReadingRules::Value                           myRules37;
     mutable NCollection_Array1<opencascade::handle<TypeContext>> myContextArray;
   };
 

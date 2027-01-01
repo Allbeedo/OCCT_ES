@@ -39,6 +39,8 @@ set(OCCT_IntTools_FILES
   IntTools_PntOnFace.hxx
   IntTools_Range.cxx
   IntTools_Range.hxx
+  IntTools_ReadingRules.cxx
+  IntTools_ReadingRules.hxx
   IntTools_Root.cxx
   IntTools_Root.hxx
 

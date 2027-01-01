@@ -69,6 +69,9 @@
 #include <NCollection_Map.hxx>
 
 #include <algorithm>
+#include <GeomAdaptor_Curve.hxx>
+#include <IntTools_ReadingRules.hxx>
+
 class BOPDS_PaveBlock;
 
 typedef NCollection_IndexedDataMap<TopoDS_Shape, gp_Dir, TopTools_ShapeMapHasher>
@@ -294,6 +297,178 @@ double BOPAlgo_Tools::ComputeToleranceOfCB(const occ::handle<BOPDS_CommonBlock>&
     aCtx = new IntTools_Context();
   }
 
+  // EngineeringStudio 0037, #3 (the owner's condition): the widest gap is looked for where the gap
+  // itself asks: at both ends (T inside them, where the other still has a place beside), at the
+  // middle of the stretch (of every piece straight within the reading's precision, and the places
+  // between them) and at the middle of each half; then only in the two pieces beside the widest
+  // place, as long as that finds one wider by more than T, the least tolerance of a join. WHY IT
+  // ENDS: a gap that grows towards an end is widest there, found at once; else every round halves
+  // the pieces beside the widest place, and what it adds gets four times smaller, until it is below
+  // T. Before: 11 points. The gap to an edge is the distance to the whole edge, its ends counted:
+  // where the other ends a little earlier, within the join's tolerance, nothing of it lies square
+  // beside the place but the far side of its circle (drawing 29affbee: 18 mm for a gap of 1e-7). To
+  // a face the ends are not asked, as before. And a gap grows no faster than the way gone: what a
+  // place shows beyond its neighbour's gap and the way between them is no gap.
+  const int                     aWay37 = IntTools_ReadingRules::Way(3);
+  IntTools_ReadingRules::Record aRecord37(3);
+  double                        aNew37 = aTolMax;
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    const GeomAdaptor_Curve aCurve(aC3D, aT1, aT2);
+    std::vector<double>     aCuts;
+    int                     aLooks = 0, aRounds37 = 0;
+    const double            aT37 = Precision::Confusion(), aLeast37 = aCurve.Resolution(aT37);
+    IntTools_ReadingRules::Halve(
+      IntTools_ReadingRules::PathOf(aCurve, aT1, aT2, IntTools_ReadingRules::P()),
+      nullptr,
+      nullptr,
+      &aCuts,
+      aLooks);
+    // theGap: the gap at a place, less than 0 where nothing lies beside it; theWithEnds: whether
+    // the ends of the stretch are asked
+    auto aWidest37 = [&](const std::function<double(const gp_Pnt&)>& theGap,
+                         const bool                                  theWithEnds) {
+      struct Place
+      {
+        double first, second;
+        gp_Pnt P;
+      }; // where, the gap there, the point
+      std::vector<Place> aPlaces;
+      auto               aLook = [&](double t) {
+        ++aRecord37.NewLooks;
+        const gp_Pnt p = aC3D->Value(t);
+        return Place{t, theGap(p), p};
+      };
+      auto aCap = [&](Place& theOne, const Place& theOther) {
+        theOne.second = std::min(theOne.second, theOther.second + theOne.P.Distance(theOther.P));
+      };
+      const bool isLong = theWithEnds && aT2 - aT1 > 2. * aLeast37;
+      for (size_t k = 0; k + 1 < aCuts.size(); ++k)
+      {
+        const double a = aCuts[k], b = aCuts[k + 1];
+        if (k > 0)
+        {
+          aPlaces.push_back(aLook(a));
+        }
+        else if (isLong)
+        {
+          aPlaces.push_back(aLook(a + aLeast37));
+        }
+        for (int q = 1; q <= 3; ++q)
+        {
+          aPlaces.push_back(aLook(a + (b - a) * q / 4.)); // the middle, and the middle of each half
+        }
+        if (k + 2 == aCuts.size() && isLong)
+        {
+          aPlaces.push_back(aLook(b - aLeast37));
+        }
+      }
+      aPlaces.erase(std::remove_if(aPlaces.begin(),
+                                   aPlaces.end(),
+                                   [](const Place& a) { return a.second < 0.; }),
+                    aPlaces.end());
+      if (aPlaces.empty())
+      {
+        return double(0.);
+      }
+      for (size_t k = 1; k < aPlaces.size(); ++k)
+      {
+        aCap(aPlaces[k], aPlaces[k - 1]);
+      }
+      for (size_t k = aPlaces.size() - 1; k > 0; --k)
+      {
+        aCap(aPlaces[k - 1], aPlaces[k]);
+      }
+      auto   aWider  = [](const Place& a, const Place& b) { return a.second < b.second; };
+      double aWidest = 0., aBefore = 0.;
+      int    aRounds = 0;
+      size_t w       = std::max_element(aPlaces.begin(), aPlaces.end(), aWider) - aPlaces.begin();
+      aWidest        = aPlaces[w].second;
+      bool isHalved  = true;
+      do
+      {
+        aBefore  = aWidest;
+        isHalved = false;
+        ++aRounds;
+        auto aBetween = [&](const size_t k) // a new place between k - 1 and k, no wider than the
+                                            // two beside it allow
+        {
+          Place aNew = aLook((aPlaces[k - 1].first + aPlaces[k].first) / 2.);
+          if (aNew.second < 0.)
+          {
+            return;
+          }
+          aCap(aNew, aPlaces[k - 1]);
+          aCap(aNew, aPlaces[k]);
+          aPlaces.insert(aPlaces.begin() + k, aNew);
+          isHalved = true;
+        };
+        if (w + 1 < aPlaces.size() && aPlaces[w + 1].first - aPlaces[w].first > aLeast37)
+        {
+          aBetween(w + 1);
+        }
+        if (w > 0 && aPlaces[w].first - aPlaces[w - 1].first > aLeast37)
+        {
+          aBetween(w);
+        }
+        w       = std::max_element(aPlaces.begin(), aPlaces.end(), aWider) - aPlaces.begin();
+        aWidest = aPlaces[w].second;
+      } while (isHalved && aWidest > aBefore + aT37);
+      aRounds37 = std::max(aRounds37, aRounds);
+      return aWidest;
+    };
+    for (NCollection_List<occ::handle<BOPDS_PaveBlock>>::Iterator anItPB(aLPB);
+         aLPB.Extent() > 1 && anItPB.More();
+         anItPB.Next())
+    {
+      if (anItPB.Value() == aPBR)
+      {
+        continue;
+      }
+      const TopoDS_Edge& anEdge = *(TopoDS_Edge*)&theDS->Shape(anItPB.Value()->OriginalEdge());
+      GeomAPI_ProjectPointOnCurve&  aProjector = aCtx->ProjPC(anEdge);
+      double                        aF37 = 0., aL37 = 0.;
+      const occ::handle<Geom_Curve> anOther37 = BRep_Tool::Curve(anEdge, aF37, aL37);
+      const gp_Pnt anEnd1 = anOther37->Value(aF37), anEnd2 = anOther37->Value(aL37);
+      aNew37 =
+        std::max(aNew37,
+                 BRep_Tool::Tolerance(anEdge)
+                   + aWidest37(
+                     [&](const gp_Pnt& p) {
+                       aProjector.Perform(p);
+                       const double aToEnds = std::min(p.Distance(anEnd1), p.Distance(anEnd2));
+                       return aProjector.NbPoints() ? std::min(aToEnds, aProjector.LowerDistance())
+                                                    : aToEnds;
+                     },
+                     true));
+    }
+    for (NCollection_List<int>::Iterator anItF(aLFI); anItF.More(); anItF.Next())
+    {
+      const TopoDS_Face&          aFace      = *(TopoDS_Face*)&theDS->Shape(anItF.Value());
+      GeomAPI_ProjectPointOnSurf& aProjector = aCtx->ProjPS(aFace);
+      aNew37                                 = std::max(aNew37,
+                        BRep_Tool::Tolerance(aFace)
+                          + aWidest37(
+                            [&](const gp_Pnt& p) {
+                              aProjector.Perform(p);
+                              return aProjector.NbPoints() ? aProjector.LowerDistance() : -1.;
+                            },
+                            false));
+    }
+    aRecord37.NewDone();
+    if (!IntTools_ReadingRules::OldToo(aWay37))
+    {
+      aRecord37.Say(true,
+                    "%d edge(s) and %d face(s) on one stretch, %d piece(s) to begin with, %d "
+                    "round(s) beside the widest place: tolerance %.3g mm",
+                    (int)aLPB.Extent(),
+                    (int)aLFI.Extent(),
+                    (int)aCuts.size() - 1,
+                    aRounds37,
+                    aNew37);
+      return aNew37;
+    }
+  }
   // compute max tolerance for common blocks on edges
   if (aLPB.Extent() > 1)
   {
@@ -360,6 +535,21 @@ double BOPAlgo_Tools::ComputeToleranceOfCB(const occ::handle<BOPDS_CommonBlock>&
           }
         }
       }
+    }
+  }
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    aRecord37.OldLooks = aNbPnt * (std::max(aLPB.Extent() - 1, 0) + aLFI.Extent());
+    aRecord37.OldDone();
+    aRecord37.Say(std::abs(aNew37 - aTolMax) <= BRep_Tool::Tolerance(aEOr),
+                  "%d edge(s) and %d face(s) on one stretch: tolerance %.3g mm; before %.3g mm",
+                  (int)aLPB.Extent(),
+                  (int)aLFI.Extent(),
+                  aNew37,
+                  aTolMax);
+    if (IntTools_ReadingRules::UsesNew(aWay37))
+    {
+      return aNew37;
     }
   }
   //

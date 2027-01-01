@@ -44,6 +44,19 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 
 #include <algorithm>
+#include <GeomAdaptor_Curve.hxx>
+#include <IntTools_ReadingRules.hxx>
+
+// EngineeringStudio 0037, #9: the rounds two edges were narrowed down in, for the log
+static thread_local int tRounds37 = 0;
+// ... and the places looked at for the nearest one of two pieces.
+static thread_local int tNearLooks37 = 0;
+// ... the stretches #1 judged, how many of them it found to be one edge, and the stretches walked
+// along with a doubling step: said once for a pair of edges, not each
+static thread_local int tJudged37 = 0, tOneEdge37 = 0, tWalked37 = 0;
+// EngineeringStudio 0037, #9: which way they are narrowed down now: 1 by the condition, 0 as before
+// and counted, -1 as before
+static thread_local int tNarrow37 = -1;
 
 static void   BndBuildBox(const BRepAdaptor_Curve& theBAC,
                           const double             aT1,
@@ -248,16 +261,421 @@ void IntTools_EdgeEdge::Perform()
   //
   // 3.2. Find ranges containing solutions
   bool bSplit2;
-  FindSolutions(aRanges1, aRanges2, bSplit2);
+  // EngineeringStudio 0037, #9: narrowed down by the condition, as before, or by both, compared
+  const int aWay9 = IntTools_ReadingRules::Way(9);
+  if (aWay9 == IntTools_ReadingRules::Off)
+  {
+    FindSolutions(aRanges1, aRanges2, bSplit2);
+  }
+  else
+  {
+    IntTools_ReadingRules::Record aRecord9(9);
+    tNarrow37    = 1;
+    tNearLooks37 = tJudged37 = tOneEdge37 = tWalked37 = 0;
+    FindSolutions(aRanges1, aRanges2, bSplit2);
+    tNarrow37         = -1;
+    aRecord9.NewLooks = tRounds37 + tNearLooks37;
+    tRounds37         = 0;
+    aRecord9.NewDone();
+    if (IntTools_ReadingRules::OldToo(aWay9))
+    {
+      NCollection_Sequence<IntTools_Range> aBefore1, aBefore2;
+      bool                                 bBefore2;
+      tNarrow37 = 0;
+      FindSolutions(aBefore1, aBefore2, bBefore2);
+      tNarrow37         = -1;
+      aRecord9.OldLooks = tRounds37;
+      tRounds37         = 0;
+      aRecord9.OldDone();
+      // the two find the same places: each stretch of one touches a stretch of the other within the
+      // resolution of T
+      auto aTouches = [this](const NCollection_Sequence<IntTools_Range>& theA,
+                             const NCollection_Sequence<IntTools_Range>& theB) {
+        for (int i = 1; i <= theA.Length(); ++i)
+        {
+          bool aHas = false;
+          for (int j = 1; j <= theB.Length() && !aHas; ++j)
+          {
+            aHas = theA(i).First() <= theB(j).Last() + myRes1
+                   && theB(j).First() <= theA(i).Last() + myRes1;
+          }
+          if (!aHas)
+          {
+            return false;
+          }
+        }
+        return true;
+      };
+      aRecord9.Say(aTouches(aRanges1, aBefore1) && aTouches(aBefore1, aRanges1),
+                   "kinds %d and %d: %d stretch(es) in common (%d judged by #1, %d of them one "
+                   "edge, %d walked along); before: %d",
+                   (int)myCurve1.GetType(),
+                   (int)myCurve2.GetType(),
+                   aRanges1.Length(),
+                   tJudged37,
+                   tOneEdge37,
+                   tWalked37,
+                   aBefore1.Length());
+      if (!IntTools_ReadingRules::UsesNew(aWay9))
+      {
+        aRanges1 = aBefore1;
+        aRanges2 = aBefore2;
+        bSplit2  = bBefore2;
+      }
+    }
+    else
+    {
+      aRecord9.Say(true,
+                   "kinds %d and %d: %d stretch(es) in common (%d judged by #1, %d of them one "
+                   "edge, %d walked along)",
+                   (int)myCurve1.GetType(),
+                   (int)myCurve2.GetType(),
+                   aRanges1.Length(),
+                   tJudged37,
+                   tOneEdge37,
+                   tWalked37);
+    }
+  }
   //
   // 4. Merge solutions and save common parts
   MergeSolutions(aRanges1, aRanges2, bSplit2);
+}
+
+// EngineeringStudio 0037, #1: how far a point lies from a piece of a curve: from the nearest place
+// square to it, or from the nearer of its two ends.
+static double DistanceToPiece37(const gp_Pnt&                theP,
+                                GeomAPI_ProjectPointOnCurve& theProjector,
+                                const gp_Pnt&                theEnd1,
+                                const gp_Pnt&                theEnd2)
+{
+  double aD = std::min(theP.Distance(theEnd1), theP.Distance(theEnd2));
+  theProjector.Perform(theP);
+  if (theProjector.NbPoints())
+  {
+    aD = std::min(aD, theProjector.LowerDistance());
+  }
+  return aD;
+}
+
+// EngineeringStudio 0037, #9: how near two pieces of curves come: the nearest place looked for
+// between the first one's ends (the golden section FindDistPC goes by), the other's ends counted;
+// done at once where they lie within T, and where they cannot come within T any more: a distance
+// shrinks by no more than the way gone along the edge, so not below the nearest found less the
+// length of the piece still left. WHY IT ENDS: every look leaves 0.618 of the stretch, down to the
+// accuracy of the edge's own parameter. theSpeed: the most the edge moves, in mm, for one unit of
+// its parameter.
+static double Nearest37(const occ::handle<Geom_Curve>& theC1,
+                        const double                   theT11,
+                        const double                   theT12,
+                        const occ::handle<Geom_Curve>& theC2,
+                        const double                   theT21,
+                        const double                   theT22,
+                        const double                   theTol,
+                        const double                   theAccuracy,
+                        const double                   theSpeed,
+                        double&                        theAt,
+                        int&                           theLooks)
+{
+  GeomAPI_ProjectPointOnCurve aProjector;
+  aProjector.Init(theC2, theT21, theT22);
+  const gp_Pnt anEnd1 = theC2->Value(theT21), anEnd2 = theC2->Value(theT22);
+  double       aBest = Precision::Infinite();
+  auto         aLook = [&](double t) {
+    ++theLooks;
+    const double aD = DistanceToPiece37(theC1->Value(t), aProjector, anEnd1, anEnd2);
+    if (aD < aBest)
+    {
+      aBest = aD;
+      theAt = t;
+    }
+    return aD;
+  };
+  double a = theT11, b = theT12;
+  if (aLook((a + b) / 2.) - (b - a) / 2. * theSpeed > theTol)
+  {
+    return aBest; // from the middle no farther than half the piece
+  }
+  if (aBest > theTol)
+  {
+    aLook(a);
+  }
+  if (aBest > theTol)
+  {
+    aLook(b);
+  }
+  if (aBest <= theTol)
+  {
+    return aBest;
+  }
+  const double aGS   = (std::sqrt(5.) - 1.) / 2.,
+               anEps = std::max(theAccuracy, Epsilon(std::max(std::abs(a), std::abs(b))));
+  double aXL = b - (b - a) * aGS, aXP = a + (b - a) * aGS, aYL = aLook(aXL), aYP = aLook(aXP);
+  while (aBest > theTol && std::min(aYL, aYP) - (b - a) * theSpeed <= theTol && b - a > anEps
+         && a < aXL && aXP < b)
+  {
+    if (aYP > aYL)
+    {
+      b   = aXP;
+      aXP = aXL;
+      aYP = aYL;
+      aXL = b - (b - a) * aGS;
+      aYL = aLook(aXL);
+    }
+    else
+    {
+      a   = aXL;
+      aXL = aXP;
+      aYL = aYP;
+      aXP = a + (b - a) * aGS;
+      aYP = aLook(aXP);
+    }
+  }
+  return aBest;
+}
+
+// EngineeringStudio 0037, #2: where the stretch on which two curves lie within T ends, from a place
+// on it towards a place off it: halved between the two, the one on it kept. WHY IT ENDS: every look
+// halves the piece, down to theLeast; where no number lies between, there is nothing left to halve.
+template <class TheOn>
+static double EndWithin37(double theOnIt, double theOffIt, const double theLeast, const TheOn& isOn)
+{
+  while (std::abs(theOffIt - theOnIt) > theLeast)
+  {
+    const double aM = (theOnIt + theOffIt) / 2.;
+    if (aM == theOnIt || aM == theOffIt)
+    {
+      break;
+    }
+    if (isOn(aM))
+    {
+      theOnIt = aM;
+    }
+    else
+    {
+      theOffIt = aM;
+    }
+  }
+  return theOnIt;
+}
+
+// EngineeringStudio 0037, #1: whether every point looked at on one piece of a curve lies on the
+// other within T: its ends, its middle, then the middle of every half until each piece is straight
+// within the reading's precision. No at the first that does not.
+static bool LiesOn37(const occ::handle<Geom_Curve>& theC1,
+                     const double                   theT11,
+                     const double                   theT12,
+                     const occ::handle<Geom_Curve>& theC2,
+                     const double                   theT21,
+                     const double                   theT22,
+                     const double                   theTol,
+                     int&                           theLooks,
+                     double&                        theFarAt,
+                     double&                        theFar)
+{
+  GeomAPI_ProjectPointOnCurve aProjector;
+  aProjector.Init(theC2, theT21, theT22);
+  const gp_Pnt anEnd1 = theC2->Value(theT21), anEnd2 = theC2->Value(theT22);
+  auto         aLook = [&](double t) {
+    const double aD = DistanceToPiece37(theC1->Value(t), aProjector, anEnd1, anEnd2);
+    if (aD > theFar || aD > theTol)
+    {
+      theFar   = aD;
+      theFarAt = t;
+    }
+    return aD <= theTol;
+  };
+  theLooks += 2;
+  if (!aLook(theT11) || !aLook(theT12))
+  {
+    return false;
+  }
+  const GeomAdaptor_Curve aCurve(theC1, theT11, theT12);
+  return IntTools_ReadingRules::Halve(
+    IntTools_ReadingRules::PathOf(aCurve, theT11, theT12, IntTools_ReadingRules::P()),
+    aLook,
+    nullptr,
+    nullptr,
+    theLooks);
+}
+
+// EngineeringStudio 0037, #1 and #2: whether the stretch of the other curve beside a piece is
+// straight within the reading's precision as well: it may wave where the piece is straight.
+static std::function<bool(double, double, double)> OtherStraight37(
+  const occ::handle<Geom_Curve>& theC1,
+  const occ::handle<Geom_Curve>& theC2,
+  GeomAPI_ProjectPointOnCurve&   theOn2)
+{
+  if (GeomAdaptor_Curve(theC2).GetType() == GeomAbs_Line)
+  {
+    return nullptr;
+  }
+  GeomAPI_ProjectPointOnCurve* const aOn2 = &theOn2;
+  return [theC1, theC2, aOn2](double a, double, double b) {
+    aOn2->Perform(theC1->Value(a));
+    if (!aOn2->NbPoints())
+    {
+      return true;
+    }
+    const double a2 = aOn2->LowerDistanceParameter();
+    aOn2->Perform(theC1->Value(b));
+    if (!aOn2->NbPoints())
+    {
+      return true;
+    }
+    const double b2 = aOn2->LowerDistanceParameter();
+    if (a2 == b2)
+    {
+      return true;
+    }
+    const GeomAdaptor_Curve anOther(theC2, std::min(a2, b2), std::max(a2, b2));
+    return IntTools_ReadingRules::IsStraight(
+      IntTools_ReadingRules::PathOf(anOther,
+                                    std::min(a2, b2),
+                                    std::max(a2, b2),
+                                    IntTools_ReadingRules::P()));
+  };
+}
+
+// EngineeringStudio 0037, #2: the pieces of a stretch of a curve, each straight within the
+// reading's precision, and the other curve beside it.
+static void StraightPieces37(const occ::handle<Geom_Curve>&        theC,
+                             const double                          theT1,
+                             const double                          theT2,
+                             const occ::handle<Geom_Curve>&        theC2,
+                             GeomAPI_ProjectPointOnCurve&          theOn2,
+                             NCollection_Sequence<IntTools_Range>& theRanges)
+{
+  std::vector<double>     aCuts;
+  int                     aLooks = 0;
+  const GeomAdaptor_Curve aCurve(theC, theT1, theT2);
+  IntTools_ReadingRules::Halve(
+    IntTools_ReadingRules::PathOf(aCurve, theT1, theT2, IntTools_ReadingRules::P()),
+    nullptr,
+    OtherStraight37(theC, theC2, theOn2),
+    &aCuts,
+    aLooks);
+  for (size_t i = 0; i + 1 < aCuts.size(); ++i)
+  {
+    theRanges.Append(IntTools_Range(aCuts[i], aCuts[i + 1]));
+  }
+}
+
+// EngineeringStudio 0037, #1 and #9: two edges stay together where they lie within T, OCCT's own
+// accuracy of an intersection (1e-9 mm) allowed over it: a pair just T apart along its length is
+// within T here and beyond it there by nothing but rounding.
+static double Together37(const double theTol)
+{
+  return theTol + Precision::Intersection();
+}
+
+// EngineeringStudio 0037, #9 (the owner's doubling step): how far two edges stay together from a
+// place where they do, towards an end of the stretch. The first step is the resolution of T, every
+// step is twice the one before; between two steps the middle, then the middle of every half, is
+// looked at until the piece is straight within the reading's precision: a gap in between ends the
+// walk. Then halved between the last place together and the first apart, down to the resolution of
+// T. WHY IT ENDS: a doubling step passes the end of the stretch after as many steps as the stretch,
+// in units of T, has binary digits; the halving takes as many.
+static double WalkTogether37(const occ::handle<Geom_Curve>& theC1,
+                             const occ::handle<Geom_Curve>& theC2,
+                             const double                   theFrom,
+                             const double                   theEnd,
+                             GeomAPI_ProjectPointOnCurve&   theOn2,
+                             const gp_Pnt&                  theEnd1,
+                             const gp_Pnt&                  theEnd2,
+                             const double                   theTogether,
+                             const double                   theRes,
+                             int&                           theLooks)
+{
+  double aPlace = theFrom, aStep = theRes, anApart = theEnd;
+  bool   isApart = false;
+  auto   isOn    = [&](double t) {
+    ++theLooks;
+    return DistanceToPiece37(theC1->Value(t), theOn2, theEnd1, theEnd2) <= theTogether;
+  };
+  while (aPlace != theEnd)
+  {
+    const double aNext =
+      std::abs(theEnd - aPlace) <= aStep ? theEnd : aPlace + (theEnd > aPlace ? aStep : -aStep);
+    if (aNext == aPlace)
+    {
+      break; // no number lies between
+    }
+    auto aLook = [&](double t) {
+      if (isOn(t))
+      {
+        return true;
+      }
+      anApart = t;
+      isApart = true;
+      return false;
+    };
+    if (!aLook(aNext))
+    {
+      break;
+    }
+    if (aStep > theRes)
+    {
+      const double            a = std::min(aPlace, aNext), b = std::max(aPlace, aNext);
+      const GeomAdaptor_Curve aCurve(theC1, a, b);
+      int                     aLooks = 0;
+      if (!IntTools_ReadingRules::Halve(
+            IntTools_ReadingRules::PathOf(aCurve, a, b, IntTools_ReadingRules::P()),
+            aLook,
+            OtherStraight37(theC1, theC2, theOn2),
+            nullptr,
+            aLooks))
+      {
+        break;
+      }
+    }
+    aPlace = aNext;
+    aStep *= 2.;
+  }
+  return isApart ? EndWithin37(aPlace, anApart, theRes, isOn) : aPlace;
 }
 
 //=================================================================================================
 
 bool IntTools_EdgeEdge::IsCoincident()
 {
+  const int                     aWay37 = IntTools_ReadingRules::Way(1);
+  IntTools_ReadingRules::Record aRecord37(1);
+  bool                          aNew37 = false;
+  double                        aFar37 = 0., aFarAt37 = 0.;
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    // both ways round: one of the two may wave where the other is straight
+    double a11, a12, a21, a22;
+    myRange1.Range(a11, a12);
+    myRange2.Range(a21, a22);
+    aNew37 =
+      LiesOn37(myGeom1, a11, a12, myGeom2, a21, a22, myTol, aRecord37.NewLooks, aFarAt37, aFar37)
+      && LiesOn37(myGeom2,
+                  a21,
+                  a22,
+                  myGeom1,
+                  a11,
+                  a12,
+                  myTol,
+                  aRecord37.NewLooks,
+                  aFarAt37,
+                  aFar37);
+    aRecord37.NewDone();
+    if (!IntTools_ReadingRules::OldToo(aWay37))
+    {
+      aRecord37.Say(true,
+                    "edge with edge, kinds %d and %d, ends the same: %s - every point looked at "
+                    "within T %.3g mm: %s, the farthest %.3g mm off at %.6g",
+                    (int)myCurve1.GetType(),
+                    (int)myCurve2.GetType(),
+                    aNew37 ? "ONE EDGE" : "NOT ONE EDGE (searched on)",
+                    myTol,
+                    aNew37 ? "YES" : "NO",
+                    aFar37,
+                    aFarAt37);
+      return aNew37;
+    }
+  }
   int                         i, iCnt, aNbSeg, aNbP2;
   double                      dT, aT1, aCoeff, aTresh, aD;
   double                      aT11, aT12, aT21, aT22;
@@ -294,6 +712,28 @@ bool IntTools_EdgeEdge::IsCoincident()
   }
   //
   aCoeff = (double)iCnt / ((double)aNbSeg + 1);
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    aRecord37.OldLooks = aNbSeg + 1;
+    aRecord37.OldDone();
+    aRecord37.Say(
+      aNew37 == (aCoeff > aTresh),
+      "edge with edge, kinds %d and %d, ends the same: %s - every point looked at within T %.3g "
+      "mm, the farthest %.3g mm off at %.6g; before: %s, %d of %d points within it",
+      (int)myCurve1.GetType(),
+      (int)myCurve2.GetType(),
+      aNew37 ? "ONE EDGE" : "NOT ONE EDGE",
+      myTol,
+      aFar37,
+      aFarAt37,
+      aCoeff > aTresh ? "ONE EDGE" : "NOT ONE EDGE",
+      (int)iCnt,
+      (int)aNbSeg + 1);
+    if (IntTools_ReadingRules::UsesNew(aWay37))
+    {
+      return aNew37;
+    }
+  }
   return aCoeff > aTresh;
 }
 
@@ -386,8 +826,18 @@ void IntTools_EdgeEdge::FindSolutions(const IntTools_Range&                 theR
   bStop = false;
   iCom  = 1;
   //
+  // EngineeringStudio 0037, #9 (the owner's condition): a round that leaves more than half of both
+  // edges' stretches is the last, and the first edge is halved instead. WHY IT ENDS: every round
+  // but the last at least halves one stretch, every split halves the first edge's; a stretch no
+  // longer than the resolution of T is the end. Before: the last round was the one shortening both
+  // by less than 1/250, and the first edge was cut in 3.
+  const bool isHalved37 = tNarrow37 == 1;
   do
   {
+    if (tNarrow37 >= 0)
+    {
+      ++tRounds37;
+    }
     aTB11 = aT11;
     aTB12 = aT12;
     aTB21 = aT21;
@@ -447,6 +897,18 @@ void IntTools_EdgeEdge::FindSolutions(const IntTools_Range&                 theR
     }
     //
     // 3. Check if it makes sense to continue
+    if (isHalved37)
+    {
+      if (aT12 - aT11 > (aTB12 - aTB11) / 2. && aT22 - aT21 > (aTB22 - aTB21) / 2.)
+      {
+        bStop = true;
+      }
+      else
+      {
+        BndBuildBox(myCurve1, aT11, aT12, myTol1, aB1);
+      }
+      continue;
+    }
     aSmallStep1 = (aTB12 - aTB11) / 250.;
     aSmallStep2 = (aTB22 - aTB21) / 250.;
     //
@@ -517,6 +979,26 @@ void IntTools_EdgeEdge::FindSolutions(const IntTools_Range&                 theR
         //
         bSol = aP1.IsEqual(aP2, myTol);
       }
+      // EngineeringStudio 0037, #9 (the owner's condition): they meet where the nearest place of
+      // the two pieces lies within T, not their middles: a halving that cuts right at the meeting
+      // leaves it at the end of both halves. Two halves that both have it lie side by side and are
+      // put together (MergeSolutions).
+      double aNear37 = 0., aNearAt37 = aT1;
+      if (isHalved37)
+      {
+        aNear37 = Nearest37(myGeom1,
+                            aT11,
+                            aT12,
+                            myGeom2,
+                            aT21,
+                            aT22,
+                            myTol,
+                            myPTol1,
+                            myTol1 / myRes1,
+                            aNearAt37,
+                            tNearLooks37);
+        bSol    = aNear37 <= myTol;
+      }
       //
       if (!bSol)
       {
@@ -531,6 +1013,88 @@ void IntTools_EdgeEdge::FindSolutions(const IntTools_Range&                 theR
     return;
   }
   //
+  // EngineeringStudio 0037, #9 (the owner's doubling step): where the two come within T in this
+  // stretch, it is walked both ways from there as far as they stay together: that is one meeting,
+  // whatever its length; only what lies outside it is looked at further. Before: cut and cut again,
+  // a pair lying just T apart into pieces as short as T.
+  if (isHalved37)
+  {
+    double aNearAt37 = 0.;
+    if (Nearest37(myGeom1,
+                  aT11,
+                  aT12,
+                  myGeom2,
+                  aT21,
+                  aT22,
+                  myTol,
+                  myPTol1,
+                  myTol1 / myRes1,
+                  aNearAt37,
+                  tNearLooks37)
+        <= myTol)
+    {
+      GeomAPI_ProjectPointOnCurve aOn2;
+      aOn2.Init(myGeom2, aT21, aT22);
+      const gp_Pnt anEnd1 = myGeom2->Value(aT21), anEnd2 = myGeom2->Value(aT22);
+      const double aFrom = WalkTogether37(myGeom1,
+                                          myGeom2,
+                                          aNearAt37,
+                                          aT11,
+                                          aOn2,
+                                          anEnd1,
+                                          anEnd2,
+                                          Together37(myTol),
+                                          myRes1,
+                                          tNearLooks37);
+      const double aTo   = WalkTogether37(myGeom1,
+                                        myGeom2,
+                                        aNearAt37,
+                                        aT12,
+                                        aOn2,
+                                        anEnd1,
+                                        anEnd2,
+                                        Together37(myTol),
+                                        myRes1,
+                                        tNearLooks37);
+      ++tWalked37;
+      // the same stretch on the other edge
+      double aFrom2 = aT22, aTo2 = aT21;
+      for (const double t : {aFrom, aNearAt37, aTo})
+      {
+        const gp_Pnt aP = myGeom1->Value(t);
+        aOn2.Perform(aP);
+        double a2 = aP.SquareDistance(anEnd1) <= aP.SquareDistance(anEnd2) ? aT21 : aT22;
+        if (aOn2.NbPoints()
+            && aOn2.LowerDistance() <= std::min(aP.Distance(anEnd1), aP.Distance(anEnd2)))
+        {
+          a2 = aOn2.LowerDistanceParameter();
+        }
+        aFrom2 = std::min(aFrom2, a2);
+        aTo2   = std::max(aTo2, a2);
+      }
+      // what lies before it, the stretch, what lies after it: in this order, as the ranges are put
+      // together one after the other
+      auto aRest = [&](const double theA, const double theB) {
+        if (theB - theA <= myRes1)
+        {
+          return;
+        }
+        const IntTools_Range aR1(theA, theB), aR2(aT21, aT22);
+        Bnd_Box              aRest1, aRest2;
+        BndBuildBox(myCurve1, theA, theB, myTol1, aRest1);
+        BndBuildBox(myCurve2, aT21, aT22, myTol2, aRest2);
+        if (!aRest1.IsOut(aRest2))
+        {
+          FindSolutions(aR1, aRest1, aR2, aRest2, theRanges1, theRanges2);
+        }
+      };
+      aRest(aT11, aFrom - myRes1);
+      theRanges1.Append(IntTools_Range(aFrom, aTo));
+      theRanges2.Append(IntTools_Range(aFrom2, aTo2));
+      aRest(aTo + myRes1, aT12);
+      return;
+    }
+  }
   if (!IsIntersection(aT11, aT12, aT21, aT22))
   {
     return;
@@ -548,7 +1112,7 @@ void IntTools_EdgeEdge::FindSolutions(const IntTools_Range&                 theR
   IntTools_Range aR2(aT21, aT22);
   BndBuildBox(myCurve2, aT21, aT22, myTol2, aB2);
   //
-  aNb1 = SplitRangeOnSegments(aT11, aT12, myRes1, 3, aSegments1);
+  aNb1 = SplitRangeOnSegments(aT11, aT12, myRes1, isHalved37 ? 2 : 3, aSegments1);
   for (i = 1; i <= aNb1; ++i)
   {
     const IntTools_Range& aR1 = aSegments1(i);
@@ -864,63 +1428,196 @@ void IntTools_EdgeEdge::FindBestSolution(const double aT11,
   GeomAPI_ProjectPointOnCurve          aProjPC;
   NCollection_Sequence<IntTools_Range> aRanges;
   //
-  aDMin              = Precision::Infinite();
-  aSolCriteria       = 5.e-16;
-  aTouchCriteria     = 5.e-13;
-  bool bTouch        = false;
-  bool bTouchConfirm = false;
-  //
-  aRes1 = Resolution(myCurve1.Curve().Curve(), myCurve1.GetType(), myResCoeff1, myTol);
-  aNbS  = 10;
-  aNbS  = SplitRangeOnSegments(aT11, aT12, 3 * aRes1, aNbS, aRanges);
-  //
-  aProjPC.Init(myGeom2, aT21, aT22);
-  //
-  double aT11Touch = aT11, aT12Touch = aT12;
-  double aT21Touch = aT21, aT22Touch = aT22;
-  bool   isSolFound = false;
-  for (i = 1; i <= aNbS; ++i)
+  aDMin          = Precision::Infinite();
+  aSolCriteria   = 5.e-16;
+  aTouchCriteria = 5.e-13;
+  // EngineeringStudio 0037, #2: the stretch looked at piece by piece, each straight within the
+  // reading's precision, not in 10; compared: both, one after the other
+  const int                     aWay37 = IntTools_ReadingRules::Way(2);
+  IntTools_ReadingRules::Record aRecord37(2);
+  double                        aNewT1 = 0., aNewT2 = 0.;
+  const char*                   aSaid37  = "";
+  const int                     aTimes37 = aWay37 == IntTools_ReadingRules::Off    ? 1
+                                           : IntTools_ReadingRules::OldToo(aWay37) ? 2
+                                                                                   : 1;
+  for (int aTime37 = 1; aTime37 <= aTimes37; ++aTime37)
   {
-    const IntTools_Range& aR1 = aRanges(i);
-    aR1.Range(aT1A, aT1B);
+    const bool isNew37 = aWay37 != IntTools_ReadingRules::Off && aTime37 == 1;
+    aDMin              = Precision::Infinite();
+    aRanges.Clear();
+    bool bTouch        = false;
+    bool bTouchConfirm = false;
     //
-    aD = myTol;
-    iErr =
-      FindDistPC(aT1A, aT1B, myGeom1, aSolCriteria, myPTol1, aProjPC, aD, aT1Min, aT2Min, false);
-    if (iErr != 1)
+    aRes1 = Resolution(myCurve1.Curve().Curve(), myCurve1.GetType(), myResCoeff1, myTol);
+    if (isNew37)
     {
-      if (aD < aDMin)
+      aProjPC.Init(myGeom2, aT21, aT22);
+      if (aT12 - aT11 <= aRes1)
       {
-        aT1        = aT1Min;
-        aT2        = aT2Min;
-        aDMin      = aD;
-        isSolFound = true;
+        aRanges.Append(IntTools_Range(aT11, aT12));
       }
-      //
-      if (aD < aTouchCriteria)
+      else
       {
-        if (bTouch)
+        StraightPieces37(myGeom1, aT11, aT12, myGeom2, aProjPC, aRanges);
+      }
+      aNbS = aRanges.Length();
+    }
+    else
+    {
+      aNbS = 10;
+      aNbS = SplitRangeOnSegments(aT11, aT12, 3 * aRes1, aNbS, aRanges);
+    }
+    //
+    aProjPC.Init(myGeom2, aT21, aT22);
+    //
+    double aT11Touch = aT11, aT12Touch = aT12;
+    double aT21Touch = aT21, aT22Touch = aT22;
+    bool   isSolFound = false;
+    for (i = 1; i <= aNbS; ++i)
+    {
+      const IntTools_Range& aR1 = aRanges(i);
+      aR1.Range(aT1A, aT1B);
+      //
+      aD = myTol;
+      iErr =
+        FindDistPC(aT1A, aT1B, myGeom1, aSolCriteria, myPTol1, aProjPC, aD, aT1Min, aT2Min, false);
+      if (iErr != 1)
+      {
+        if (aD < aDMin)
         {
-          aT12Touch     = aT1Min;
-          aT22Touch     = aT2Min;
-          bTouchConfirm = true;
+          aT1        = aT1Min;
+          aT2        = aT2Min;
+          aDMin      = aD;
+          isSolFound = true;
         }
-        else
+        //
+        if (aD < aTouchCriteria)
         {
-          aT11Touch = aT1Min;
-          aT21Touch = aT2Min;
-          bTouch    = true;
+          if (bTouch)
+          {
+            aT12Touch     = aT1Min;
+            aT22Touch     = aT2Min;
+            bTouchConfirm = true;
+          }
+          else
+          {
+            aT11Touch = aT1Min;
+            aT21Touch = aT2Min;
+            bTouch    = true;
+          }
         }
       }
     }
-  }
-  if (!isSolFound || bTouchConfirm)
-  {
-    aT1  = (aT11Touch + aT12Touch) * 0.5;
-    iErr = DistPC(aT1, myGeom1, aSolCriteria, aProjPC, aD, aT2, -1);
-    if (iErr == 1)
+    // EngineeringStudio 0037, #2 (the owner's condition): two edges that touch lie within T along a
+    // stretch, and rounding may let them cross there twice (a side 1e-7 mm inside a circle crosses
+    // it 0.001 mm to either side of the touch); the place is the middle of that stretch, not the
+    // crossing found first.
+    int         aMoreLooks37 = 0;
+    double      aFrom37 = aT1, aTo37 = aT1;
+    const char* aHow37 = "no place within T, the middle of the stretch taken";
+    if (isNew37 && isSolFound)
     {
-      aT2 = (aT21Touch + aT22Touch) * 0.5;
+      const gp_Pnt anEnd1 = myGeom2->Value(aT21), anEnd2 = myGeom2->Value(aT22);
+      auto         isOn = [&](double t) {
+        ++aMoreLooks37;
+        return DistanceToPiece37(myGeom1->Value(t), aProjPC, anEnd1, anEnd2) <= myTol;
+      };
+      // where one of the edges ends, its end is the place, not a middle beside it
+      const bool isAtEnd = aT11 - myRange1.First() <= myRes1 || myRange1.Last() - aT12 <= myRes1
+                           || aT21 - myRange2.First() <= myRes2 || myRange2.Last() - aT22 <= myRes2;
+      if (isAtEnd)
+      {
+        aHow37 = "the nearest place: one of the edges ends there";
+      }
+      else
+      {
+        // first until T apart: a crossing ends here, its middle no farther than T from it. An end
+        // of the stretch still within T is where it was narrowed down to: the end
+        const bool isOn1 = isOn(aT11), isOn2 = isOn(aT12);
+        aFrom37 = isOn1 ? aT11 : EndWithin37(aT1, aT11, aRes1, isOn);
+        aTo37   = isOn2 ? aT12 : EndWithin37(aT1, aT12, aRes1, isOn);
+        if (myGeom1->Value((aFrom37 + aTo37) / 2.).Distance(myGeom1->Value(aT1)) <= myTol)
+        {
+          aHow37 = "a crossing: the nearest place, the middle no farther than T from it";
+        }
+        else
+        {
+          // a touch: its ends as sharp as the edge's own parameter is
+          if (!isOn1)
+          {
+            aFrom37 = EndWithin37(aFrom37, std::max(aT11, aFrom37 - aRes1), myPTol1, isOn);
+          }
+          if (!isOn2)
+          {
+            aTo37 = EndWithin37(aTo37, std::min(aT12, aTo37 + aRes1), myPTol1, isOn);
+          }
+          const double aM   = (aFrom37 + aTo37) / 2.;
+          double       aD37 = 0., aM2 = aT2;
+          if (DistPC(aM, myGeom1, aSolCriteria, aProjPC, aD37, aM2, -1) != 1)
+          {
+            aT1    = aM;
+            aT2    = aM2;
+            aHow37 = "A TOUCH: the middle of the stretch within T taken";
+          }
+        }
+      }
+    }
+    else if (!isSolFound || bTouchConfirm)
+    {
+      aT1  = (aT11Touch + aT12Touch) * 0.5;
+      iErr = DistPC(aT1, myGeom1, aSolCriteria, aProjPC, aD, aT2, -1);
+      if (iErr == 1)
+      {
+        aT2 = (aT21Touch + aT22Touch) * 0.5;
+      }
+    }
+    if (isNew37)
+    {
+      aNewT1             = aT1;
+      aNewT2             = aT2;
+      aRecord37.NewLooks = aNbS + aMoreLooks37;
+      aRecord37.NewDone();
+      aSaid37 = aHow37;
+      if (aTimes37 == 1)
+      {
+        aRecord37.Say(true,
+                      "kinds %d and %d, %d piece(s): at %.9g and %.9g, %.3g mm apart - %s; within "
+                      "T from %.9g to %.9g",
+                      (int)myCurve1.GetType(),
+                      (int)myCurve2.GetType(),
+                      aNbS,
+                      aT1,
+                      aT2,
+                      myGeom1->Value(aT1).Distance(myGeom2->Value(aT2)),
+                      aHow37,
+                      aFrom37,
+                      aTo37);
+      }
+    }
+    else if (aWay37 != IntTools_ReadingRules::Off)
+    {
+      aRecord37.OldLooks = aNbS;
+      aRecord37.OldDone();
+      const gp_Pnt aNew1 = myGeom1->Value(aNewT1), aNew2 = myGeom2->Value(aNewT2),
+                   anOld1 = myGeom1->Value(aT1), anOld2 = myGeom2->Value(aT2);
+      aRecord37.Say(aNew1.Distance(anOld1) <= myTol && aNew2.Distance(anOld2) <= myTol,
+                    "kinds %d and %d: at %.9g and %.9g, %.3g mm apart - %s; before at %.9g and "
+                    "%.9g, %.3g mm (T %.3g)",
+                    (int)myCurve1.GetType(),
+                    (int)myCurve2.GetType(),
+                    aNewT1,
+                    aNewT2,
+                    aNew1.Distance(aNew2),
+                    aSaid37,
+                    aT1,
+                    aT2,
+                    anOld1.Distance(anOld2),
+                    myTol);
+      if (IntTools_ReadingRules::UsesNew(aWay37))
+      {
+        aT1 = aNewT1;
+        aT2 = aNewT2;
+      }
     }
   }
 }
@@ -1191,6 +1888,61 @@ int IntTools_EdgeEdge::CheckCoincidence(const double aT11,
   aDmax = -1.;
   aProjPC.Init(myGeom2, aT21, aT22);
   //
+  // EngineeringStudio 0037, #1 (the owner's condition): the inside of the stretch: its middle, one
+  // resolution of T inside each end, then the middle of every half until each piece is straight
+  // within the reading's precision. The very ends are not asked: the stretch was narrowed down to
+  // where the distance reaches T, so rounding decides there (drawing d9c43f67: "not one" at every
+  // end, and the stretch cut into 1.9 million pieces). The old way of #9, when it is worked out
+  // beside, asks as before.
+  const int aWay37 =
+    tNarrow37 == 0 ? (int)IntTools_ReadingRules::Off : IntTools_ReadingRules::Way(1);
+  IntTools_ReadingRules::Record aRecord37(1);
+  int                           aNewErr37 = 0;
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    const GeomAdaptor_Curve aCurve(myGeom1, aT11, aT12);
+    auto                    aLook = [&](double t) {
+      aNewErr37 = DistPC(t, myGeom1, Together37(theCriteria), aProjPC, aDmax, aT2max);
+      return aNewErr37 == 0;
+    };
+    if (IntTools_ReadingRules::Halve(
+          IntTools_ReadingRules::PathOf(aCurve, aT11, aT12, IntTools_ReadingRules::P()),
+          aLook,
+          OtherStraight37(myGeom1, myGeom2, aProjPC),
+          nullptr,
+          aRecord37.NewLooks)
+        && aT12 - aT11 > 2. * theCurveRes1)
+    {
+      aRecord37.NewLooks += 2;
+      if (aLook(aT11 + theCurveRes1))
+      {
+        aLook(aT12 - theCurveRes1);
+      }
+    }
+    ++tJudged37;
+    if (aNewErr37 == 0)
+    {
+      ++tOneEdge37;
+    }
+    aRecord37.NewDone();
+    if (!IntTools_ReadingRules::OldToo(aWay37))
+    {
+      aRecord37.Count(true);
+      return aNewErr37;
+    }
+    aDmax = -1.;
+  }
+  auto aCompared37 = [&](const int theOld, const int theLooks) {
+    if (aWay37 == IntTools_ReadingRules::Off)
+    {
+      return theOld;
+    }
+    aRecord37.OldLooks = theLooks;
+    aRecord37.OldDone();
+    aRecord37.Count((aNewErr37 == 0) == (theOld == 0));
+    return IntTools_ReadingRules::UsesNew(aWay37) ? aNewErr37 : theOld;
+  };
+  //
   // 1. Express evaluation
   aNb  = 10; // Number of intervals on the curve #1
   aNb1 = SplitRangeOnSegments(aT11, aT12, theCurveRes1, aNb, aRanges);
@@ -1202,7 +1954,7 @@ int IntTools_EdgeEdge::CheckCoincidence(const double aT11,
     iErr = DistPC(aT1B, myGeom1, theCriteria, aProjPC, aDmax, aT2max);
     if (iErr)
     {
-      return iErr;
+      return aCompared37(iErr, i);
     }
   }
   //
@@ -1210,7 +1962,7 @@ int IntTools_EdgeEdge::CheckCoincidence(const double aT11,
   // there is no need to do step 2 (deep evaluation)
   if (aNb1 < aNb)
   {
-    return iErr;
+    return aCompared37(iErr, aNb1 - 1);
   }
   //
   // 2. Deep evaluation
@@ -1223,14 +1975,14 @@ int IntTools_EdgeEdge::CheckCoincidence(const double aT11,
       FindDistPC(aT1A, aT1B, myGeom1, theCriteria, theCurveRes1, aProjPC, aDmax, aT1max, aT2max);
     if (iErr)
     {
-      return iErr;
+      return aCompared37(iErr, aNb1 - 1);
     }
   }
   // Possible values:
   // iErr == 0 - the patches are coincided
   // iErr == 1 - a point from aC1 can not be projected on aC2
   // iErr == 2 - the distance is too big
-  return iErr;
+  return aCompared37(iErr, aNb1 - 1);
 }
 
 //=================================================================================================

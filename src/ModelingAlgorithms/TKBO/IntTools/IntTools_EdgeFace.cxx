@@ -50,6 +50,8 @@
 #include <Precision.hxx>
 
 #include <algorithm>
+#include <IntTools_ReadingRules.hxx>
+#include <map>
 static bool IsCoplanar(const BRepAdaptor_Curve&, const BRepAdaptor_Surface&);
 static bool IsRadius(const BRepAdaptor_Curve&   aCurve,
                      const BRepAdaptor_Surface& aSurface,
@@ -70,7 +72,7 @@ IntTools_EdgeFace::IntTools_EdgeFace()
 
 bool IntTools_EdgeFace::IsCoincident()
 {
-  int    i, iCnt;
+  int    i = 0, iCnt = 0;
   double dT, aT, aD, aT1, aT2, aU, aV;
 
   gp_Pnt       aP;
@@ -78,6 +80,130 @@ bool IntTools_EdgeFace::IsCoincident()
   gp_Pnt2d     aP2d;
   //
   GeomAPI_ProjectPointOnSurf& aProjector = myContext->ProjPS(myFace);
+
+  // EngineeringStudio 0037, #1 (the owner's condition): the two ends, then the middle, then the
+  // middle of every half until each piece is straight within the reading's precision (on a
+  // free-form face or a torus: the face beside it as well); every point within T of the face and
+  // none outside its border. No at the first that is not. Before: 24 points moved in from the ends
+  // by 1 %, more than half of them within T, three of them asked for the border.
+  const int                     aWay37 = IntTools_ReadingRules::Way(1);
+  IntTools_ReadingRules::Record aRecord37(1);
+  bool                          aNew37 = false;
+  double                        aFar37 = 0., aFarAt37 = 0.;
+  bool                          isOut37 = false;
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    const double               aFirst = myRange.First(), aLast = myRange.Last();
+    std::map<double, gp_Pnt2d> aPlaces;
+    auto                       aNear = [&](double t, bool isInside) {
+      ++aRecord37.NewLooks;
+      aProjector.Perform(myC.Value(t));
+      if (!aProjector.IsDone() || aProjector.NbPoints() == 0)
+      {
+        return !isInside; // an end at the face's border has no place square to it: it says nothing
+      }
+      const double aDist = aProjector.LowerDistance();
+      if (aDist > aFar37)
+      {
+        aFar37   = aDist;
+        aFarAt37 = t;
+      }
+      if (aDist > myCriteria)
+      {
+        return false;
+      }
+      double u, v;
+      aProjector.LowerDistanceParameters(u, v);
+      aPlaces[t] = gp_Pnt2d(u, v);
+      if (isInside && myContext->FClass2d(myFace).Perform(gp_Pnt2d(u, v)) == TopAbs_OUT)
+      {
+        isOut37  = true;
+        aFarAt37 = t;
+        return false;
+      }
+      return true;
+    };
+    const GeomAbs_SurfaceType aKind   = myS.GetType();
+    const bool                isPlain = aKind == GeomAbs_Plane || aKind == GeomAbs_Cylinder
+                         || aKind == GeomAbs_Cone || aKind == GeomAbs_Sphere;
+    std::function<bool(double, double, double)> aFaceStraight;
+    if (!isPlain)
+    {
+      aFaceStraight = [&](double a, double m, double b) {
+        // the face turns away from its direction at the middle by no more than the precision over
+        // half the piece
+        const std::map<double, gp_Pnt2d>::const_iterator ia = aPlaces.find(a), im = aPlaces.find(m),
+                                                         ib = aPlaces.find(b);
+        if (ia == aPlaces.end() || im == aPlaces.end() || ib == aPlaces.end())
+        {
+          return true;
+        }
+        gp_Pnt         p[3];
+        gp_Vec         n[3];
+        const gp_Pnt2d aPlace[3] = {ia->second, im->second, ib->second};
+        for (int k = 0; k < 3; ++k)
+        {
+          gp_Vec du, dv;
+          myS.D1(aPlace[k].X(), aPlace[k].Y(), p[k], du, dv);
+          n[k] = du.Crossed(dv);
+          if (n[k].Magnitude() <= gp::Resolution())
+          {
+            return true;
+          }
+          n[k].Normalize();
+        }
+        const double aHalf = p[0].Distance(p[2]) / 2.;
+        return n[0].Crossed(n[1]).Magnitude() * aHalf <= IntTools_ReadingRules::P()
+               && n[2].Crossed(n[1]).Magnitude() * aHalf <= IntTools_ReadingRules::P();
+      };
+    }
+    int aLooks = 0;
+    aNew37     = aNear(aFirst, false) && aNear(aLast, false)
+             && IntTools_ReadingRules::Halve(
+               IntTools_ReadingRules::PathOf(myC, aFirst, aLast, IntTools_ReadingRules::P()),
+               [&](double t) { return aNear(t, true); },
+               aFaceStraight,
+               nullptr,
+               aLooks);
+    aRecord37.NewDone();
+    if (!IntTools_ReadingRules::OldToo(aWay37))
+    {
+      aRecord37.Say(true,
+                    "edge on face, kinds %d and %d: %s - every point looked at within T %.3g mm: "
+                    "%s, the farthest %.3g mm off; %s at %.6g",
+                    (int)myC.GetType(),
+                    (int)aKind,
+                    aNew37 ? "LIES ON IT" : "DOES NOT (searched on)",
+                    myCriteria,
+                    aNew37 ? "YES" : "NO",
+                    aFar37,
+                    isOut37 ? "outside the border" : "the farthest",
+                    aFarAt37);
+      return aNew37;
+    }
+  }
+
+  auto aCompared37 = [&](const bool theOld) {
+    if (aWay37 == IntTools_ReadingRules::Off)
+    {
+      return theOld;
+    }
+    aRecord37.OldLooks = i + (theOld ? 0 : 1);
+    aRecord37.OldDone();
+    aRecord37.Say(aNew37 == theOld,
+                  "edge on face, kinds %d and %d: %s, the farthest %.3g mm off (T %.3g), %s at "
+                  "%.6g; before: %s, %d point(s) within T",
+                  (int)myC.GetType(),
+                  (int)myS.GetType(),
+                  aNew37 ? "LIES ON IT" : "DOES NOT",
+                  aFar37,
+                  myCriteria,
+                  isOut37 ? "outside the border" : "the farthest",
+                  aFarAt37,
+                  theOld ? "LIES ON IT" : "DOES NOT",
+                  (int)iCnt);
+    return IntTools_ReadingRules::UsesNew(aWay37) ? aNew37 : theOld;
+  };
 
   int aNbSeg = 23;
   if (myC.GetType() == GeomAbs_Line && myS.GetType() == GeomAbs_Plane)
@@ -118,7 +244,7 @@ bool IntTools_EdgeFace::IsCoincident()
     {
       if (aD > 100. * myCriteria)
       {
-        return false;
+        return aCompared37(false);
       }
       else
       {
@@ -158,7 +284,7 @@ bool IntTools_EdgeFace::IsCoincident()
 
     if (aState == TopAbs_OUT)
     {
-      return false;
+      return aCompared37(false);
     }
 
     if (i != 0)
@@ -168,7 +294,7 @@ bool IntTools_EdgeFace::IsCoincident()
   }
   //
   const double aCoeff = (double)iCnt / ((double)aNbSeg + 1);
-  return (aCoeff > aTresh);
+  return aCompared37(aCoeff > aTresh);
 }
 
 //=================================================================================================

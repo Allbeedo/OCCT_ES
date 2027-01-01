@@ -60,6 +60,9 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <NCollection_IndexedMap.hxx>
+#include <IntTools_ReadingRules.hxx>
+#include <map>
+#include <vector>
 
 static bool SetEmptyResultRange(const double theParameter, IntTools_MarkedRangeSet& theMarkedRange);
 
@@ -1193,6 +1196,116 @@ void IntTools_BeanFaceIntersector::ComputeRangeFromStartPoint(const bool   ToInc
     return;
   }
 
+  // EngineeringStudio 0037, #4 (the owner's condition): steps twice as long each time from the
+  // resolution of T on, until a point is off the face or the stretch ends; then the middle between
+  // the last point on the face and the first one off it, until the two are no farther apart than
+  // that resolution. WHY IT ENDS: the steps double and the stretch has an end; afterwards every
+  // look halves what lies between the two. Before: steps doubled and halved again and again, ended
+  // by at most 10 steps shorter than 10 times half the resolution.
+  const int                     aWay37 = IntTools_ReadingRules::Way(4);
+  IntTools_ReadingRules::Record aRecord37(4);
+  double                        aNewPar37 = theParameter;
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    // how far the edge may be followed: through every stretch beside this one that nothing is known
+    // of yet
+    int anEnd = theIndex;
+    if (ToIncreaseParameter)
+    {
+      while (anEnd < myRangeManager.Length() && myRangeManager.Flag(anEnd + 1) == 0)
+      {
+        ++anEnd;
+      }
+    }
+    else
+    {
+      while (anEnd > 1 && myRangeManager.Flag(anEnd - 1) == 0)
+      {
+        --anEnd;
+      }
+    }
+    const double aLimit = ToIncreaseParameter ? myRangeManager.Range(anEnd).Last()
+                                              : myRangeManager.Range(anEnd).First();
+    const double aSign  = ToIncreaseParameter ? 1. : -1.;
+    double       aU = theUParameter, aV = theVParameter;
+    auto         aOnFace = [&](const double t) {
+      ++aRecord37.NewLooks;
+      Extrema_GenLocateExtPS anExtrema(mySurface, 1.e-10, 1.e-10);
+      anExtrema.Perform(myCurve.Value(t), aU, aV);
+      if (!anExtrema.IsDone())
+      {
+        return Distance(t) < myCriteria;
+      }
+      if (anExtrema.SquareDistance() >= myCriteria * myCriteria)
+      {
+        return false;
+      }
+      anExtrema.Point().Parameter(aU, aV);
+      return true;
+    };
+    double aStep = myCurveResolution > 0. ? myCurveResolution : Precision::PConfusion(),
+           anOff = theParameter;
+    bool isOff   = false;
+    while (!isOff && aSign * (aLimit - aNewPar37) > 0.)
+    {
+      double aNext = aNewPar37 + aSign * aStep;
+      if (aSign * (aNext - aLimit) > 0. || aNext == aNewPar37)
+      {
+        aNext = aLimit;
+      }
+      if (aOnFace(aNext))
+      {
+        aNewPar37 = aNext;
+        aStep *= 2.;
+      }
+      else
+      {
+        anOff = aNext;
+        isOff = true;
+      }
+    }
+    while (isOff && std::abs(anOff - aNewPar37) > myCurveResolution)
+    {
+      const double aMiddle = (anOff + aNewPar37) / 2.;
+      if (aMiddle == anOff || aMiddle == aNewPar37)
+      {
+        break; // no number lies between
+      }
+      if (aOnFace(aMiddle))
+      {
+        aNewPar37 = aMiddle;
+      }
+      else
+      {
+        anOff = aMiddle;
+      }
+    }
+    aRecord37.NewDone();
+    if (!IntTools_ReadingRules::OldToo(aWay37))
+    {
+      if (aNewPar37 != theParameter)
+      {
+        if (ToIncreaseParameter)
+        {
+          myRangeManager.InsertRange(theParameter, aNewPar37, 2);
+        }
+        else
+        {
+          myRangeManager.InsertRange(aNewPar37, theParameter, 2);
+        }
+      }
+      aRecord37.Say(true,
+                    "kinds %d and %d, from %.9g on: on the face up to %.9g, %s",
+                    (int)myCurve.GetType(),
+                    (int)mySurface.GetType(),
+                    theParameter,
+                    aNewPar37,
+                    isOff ? "the next place off it no farther than the resolution of T"
+                          : "the end of the stretch");
+      return;
+    }
+  }
+
   int aValidIndex = theIndex;
 
   double aMinDelta        = myCurveResolution * 0.5;
@@ -1229,6 +1342,7 @@ void IntTools_BeanFaceIntersector::ComputeRangeFromStartPoint(const bool   ToInc
 
   while ((aDelta >= aMinDelta) && (loopcounter <= 10))
   {
+    ++aRecord37.OldLooks;
     bool pointfound = false;
 
     //
@@ -1333,6 +1447,28 @@ void IntTools_BeanFaceIntersector::ComputeRangeFromStartPoint(const bool   ToInc
         loopcounter = 0;
       }
     } // if(BoundaryCondition)
+  }
+
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    aRecord37.OldDone();
+    const double anOldPar = anotherSolutionFound ? aPrevPar : theParameter;
+    // the same place within T, the tolerance the two are compared by everywhere in the join
+    aRecord37.Say(myCurve.Value(anOldPar).Distance(myCurve.Value(aNewPar37)) <= myCriteria,
+                  "kinds %d and %d, from %.9g on: on the face up to %.9g; before up to %.9g, %.3g "
+                  "mm from it (T %.3g)",
+                  (int)myCurve.GetType(),
+                  (int)mySurface.GetType(),
+                  theParameter,
+                  aNewPar37,
+                  anOldPar,
+                  myCurve.Value(anOldPar).Distance(myCurve.Value(aNewPar37)),
+                  myCriteria);
+    if (IntTools_ReadingRules::UsesNew(aWay37))
+    {
+      aPrevPar             = aNewPar37;
+      anotherSolutionFound = aNewPar37 != theParameter;
+    }
   }
 
   if (anotherSolutionFound)
@@ -2145,9 +2281,125 @@ bool IntTools_BeanFaceIntersector::TestComputeCoinside()
 
   double U, V;
 
+  // EngineeringStudio 0037, #1 (the owner's condition): the two ends, the middle, then the middle
+  // of every half until each piece of the edge, and the face beside it, is straight within the
+  // reading's precision; no at the first point farther than T. The points found on the face before
+  // that are followed as before.
+  const int                     aWay37 = IntTools_ReadingRules::Way(1);
+  IntTools_ReadingRules::Record aRecord37(1);
+  bool                          aNew37 = false;
+  if (aWay37 != IntTools_ReadingRules::Off)
+  {
+    std::map<double, gp_Pnt2d> aPlaces;
+    std::vector<double>        anOrder;
+    double                     aFar = 0., aFarAt = cfp;
+    auto                       aLook = [&](double t) {
+      double       u, v;
+      const double aDist = Distance(t, u, v);
+      if (aDist > aFar)
+      {
+        aFar   = aDist;
+        aFarAt = t;
+      }
+      if (aDist > myCriteria)
+      {
+        return false;
+      }
+      aPlaces[t] = gp_Pnt2d(u, v);
+      anOrder.push_back(t);
+      return true;
+    };
+    auto aFaceStraight = [&](double a, double m, double b) {
+      const std::map<double, gp_Pnt2d>::const_iterator ia = aPlaces.find(a), im = aPlaces.find(m),
+                                                       ib = aPlaces.find(b);
+      if (ia == aPlaces.end() || im == aPlaces.end() || ib == aPlaces.end())
+      {
+        return true;
+      }
+      gp_Pnt         p[3];
+      gp_Vec         n[3];
+      const gp_Pnt2d aPlace[3] = {ia->second, im->second, ib->second};
+      for (int k = 0; k < 3; ++k)
+      {
+        gp_Vec du, dv;
+        mySurface.D1(aPlace[k].X(), aPlace[k].Y(), p[k], du, dv);
+        n[k] = du.Crossed(dv);
+        if (n[k].Magnitude() <= gp::Resolution())
+        {
+          return true;
+        }
+        n[k].Normalize();
+      }
+      const double aHalf = p[0].Distance(p[2]) / 2.;
+      return n[0].Crossed(n[1]).Magnitude() * aHalf <= IntTools_ReadingRules::P()
+             && n[2].Crossed(n[1]).Magnitude() * aHalf <= IntTools_ReadingRules::P();
+    };
+    aRecord37.NewLooks = 2;
+    const bool isBegun = aLook(cfp);
+    aNew37             = isBegun && aLook(clp)
+             && IntTools_ReadingRules::Halve(
+               IntTools_ReadingRules::PathOf(myCurve, cfp, clp, IntTools_ReadingRules::P()),
+               aLook,
+               aFaceStraight,
+               nullptr,
+               aRecord37.NewLooks);
+    aRecord37.NewDone();
+    if (!IntTools_ReadingRules::OldToo(aWay37))
+    {
+      aRecord37.Say(true,
+                    "edge along face, kinds %d and %d: %s - every point looked at within T %.3g "
+                    "mm: %s, the farthest %.3g mm off at %.6g",
+                    (int)myCurve.GetType(),
+                    (int)mySurface.GetType(),
+                    aNew37 ? "LIES ON IT" : "DOES NOT (searched on)",
+                    myCriteria,
+                    aNew37 ? "YES" : "NO",
+                    aFar,
+                    aFarAt);
+      if (aNew37 || !isBegun)
+      {
+        return aNew37;
+      }
+      for (const double t : anOrder)
+      {
+        const gp_Pnt2d& aPlace    = aPlaces[t];
+        const int       aNbRanges = myRangeManager.Length();
+        if (t != cfp)
+        {
+          ComputeRangeFromStartPoint(false, t, aPlace.X(), aPlace.Y());
+        }
+        if (t != clp)
+        {
+          ComputeRangeFromStartPoint(true, t, aPlace.X(), aPlace.Y());
+        }
+        if (t != cfp && t != clp && aNbRanges == myRangeManager.Length())
+        {
+          SetEmptyResultRange(t, myRangeManager);
+        }
+      }
+      return false;
+    }
+  }
+  auto aCompared37 = [&](const bool theOld) {
+    if (aWay37 == IntTools_ReadingRules::Off)
+    {
+      return theOld;
+    }
+    aRecord37.OldLooks = i + 2;
+    aRecord37.OldDone();
+    aRecord37.Say(aNew37 == theOld,
+                  "edge along face, kinds %d and %d: %s (T %.3g); before: %s",
+                  (int)myCurve.GetType(),
+                  (int)mySurface.GetType(),
+                  aNew37 ? "LIES ON IT" : "DOES NOT",
+                  myCriteria,
+                  theOld ? "LIES ON IT" : "DOES NOT");
+    return IntTools_ReadingRules::UsesNew(aWay37) ? aNew37 : theOld;
+  };
+
   if (Distance(cfp, U, V) > myCriteria)
   {
-    return false;
+    return aCompared37(false);
   }
 
   //
@@ -2160,13 +2412,13 @@ bool IntTools_BeanFaceIntersector::TestComputeCoinside()
   {
     if (myRangeManager.Flag(aFoundIndex) == 2)
     {
-      return true;
+      return aCompared37(true);
     }
   }
 
   if (Distance(clp, U, V) > myCriteria)
   {
-    return false;
+    return aCompared37(false);
   }
 
   //
@@ -2179,7 +2431,7 @@ bool IntTools_BeanFaceIntersector::TestComputeCoinside()
 
     if (Distance(aPar, U, V) > myCriteria)
     {
-      return false;
+      return aCompared37(false);
     }
 
     int aNbRanges = myRangeManager.Length();
@@ -2192,7 +2444,7 @@ bool IntTools_BeanFaceIntersector::TestComputeCoinside()
     }
   }
 
-  return true;
+  return aCompared37(true);
 }
 
 //  Modified by skv - Wed Nov  2 15:21:11 2005 Optimization Begin
