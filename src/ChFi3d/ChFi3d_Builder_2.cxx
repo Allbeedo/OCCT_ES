@@ -981,6 +981,22 @@ static void  ChFi3d_BuildPlane (TopOpeBRepDS_DataStructure&    DStr,
 }
 
 //=======================================================================
+//function : CheckFace
+//purpose  : The face a surface data touches on one side is about to be used as
+//           a support. Where the fillet touches an edge there, it has none (its
+//           index is 0): the chain ends as StartSol's other impossible ones do.
+//=======================================================================
+
+static void CheckFace(const TopoDS_Face&          F,
+		      const Handle(ChFiDS_Spine)& Spine)
+{
+  if(F.IsNull()){
+    Spine->SetErrorStatus(ChFiDS_StartsolFailure);
+    throw Standard_Failure("StartSol : chain is not possible, no support face");
+  }
+}
+
+//=======================================================================
 //function : StartSol
 //purpose  : If the commonpoint is not OnArc the input face
 //           is returned and 2D point is updated,
@@ -1044,6 +1060,7 @@ ChFi3d_Builder::StartSol(const Handle(ChFiDS_Spine)&    Spine,
       else         isExtend = (tns-ts > 100*tolesp);
       if (isExtend && !CP.Point().IsEqual(CPbis.Point(), 0) ) {
 	//  the state is preserved and False is returned (extension by the expected plane).
+	CheckFace(F,Spine);
 	HS->Initialize(F);
 	pc = SD->Interference(ons).PCurveOnFace();
 	// The 2nd point is given by its trace on the support surface
@@ -1242,6 +1259,7 @@ ChFi3d_Builder::StartSol(const Handle(ChFiDS_Spine)&    Spine,
       }
       if(c1obstacle){
 	HS->Initialize(Fv);
+	CheckFace(F,Spine);
 	HSref->Initialize(F);
 	W = CP.ParameterOnArc();
 	HC = new BRepAdaptor_Curve2d();
@@ -1268,6 +1286,7 @@ ChFi3d_Builder::StartSol(const Handle(ChFiDS_Spine)&    Spine,
 	return 1;
       }
       else{
+	CheckFace(F,Spine);
 	HS->Initialize(F);
 	W = CP.ParameterOnArc();
 	pc = BRep_Tool::CurveOnSurface(E,F,Uf,Ul);
@@ -1276,6 +1295,7 @@ ChFi3d_Builder::StartSol(const Handle(ChFiDS_Spine)&    Spine,
       }
     }
     else{ // there is no neighbor face, the state is preserved and False is returned.
+      CheckFace(F,Spine);
       HS->Initialize(F);
       W = CP.ParameterOnArc();
       pc = BRep_Tool::CurveOnSurface(E,F,Uf,Ul);
@@ -1284,6 +1304,7 @@ ChFi3d_Builder::StartSol(const Handle(ChFiDS_Spine)&    Spine,
     }
   }
   else{
+    CheckFace(F,Spine);
     HS->Initialize(F);
     const ChFiDS_FaceInterference& FI = SD->Interference(ons);
     if(FI.PCurveOnFace().IsNull()) pons = SD->Get2dPoints(isfirst,ons);
