@@ -1618,8 +1618,22 @@ bool IntCurve_IntPolyPolyGen::findIntersect(const TheCurve&              C1,
       }
     }
 #endif
-    if (((thePoly1.DeflectionOverEstimation() > TolConf)
-         || (thePoly2.DeflectionOverEstimation() > TolConf))
+    // 0030: how precise is precise enough: what the caller needs, never finer than OCCT's own
+    // tolerance
+    double aNeeded = TolConf;
+#ifdef INTCURVE_STOP_SAME_ZONE
+    aNeeded = std::max(TolConf, srPrecision);
+    if (srPrecision > 0 && NbIter < NBITER_MAX_POLYGON && !isSzStop
+        && (thePoly1.DeflectionOverEstimation() > TolConf
+            || thePoly2.DeflectionOverEstimation() > TolConf)
+        && thePoly1.DeflectionOverEstimation() <= aNeeded
+        && thePoly2.DeflectionOverEstimation() <= aNeeded)
+    {
+      ++srEnough;
+    }
+#endif
+    if (((thePoly1.DeflectionOverEstimation() > aNeeded)
+         || (thePoly2.DeflectionOverEstimation() > aNeeded))
         && (NbIter < NBITER_MAX_POLYGON) && !isSzStop)
     {
 

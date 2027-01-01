@@ -75,4 +75,27 @@ extern "C" Standard_EXPORT long HLRBRep_NbStoppedSameZone()
   return szStopped;
 }
 
+// 0030: how precisely (mm in the view) the caller needs to know where two edges lie on each other;
+// 0 = as OCCT does (its own tolerance, 1e-7). A zone is searched a level deeper only while its
+// polygons are less precise than that.
+namespace
+{
+thread_local double srPrecision = 0;
+thread_local long   srEnough    = 0;
+} // namespace
+
+extern "C" Standard_EXPORT void HLRBRep_SetSearchPrecision(double thePrecision)
+{
+  srPrecision = thePrecision;
+  if (thePrecision > 0)
+  {
+    srEnough = 0;
+  }
+}
+
+extern "C" Standard_EXPORT long HLRBRep_NbPreciseEnough()
+{
+  return srEnough;
+}
+
 #include <IntCurve_IntPolyPolyGen.gxx>
