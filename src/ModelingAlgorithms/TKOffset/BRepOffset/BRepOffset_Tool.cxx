@@ -116,6 +116,10 @@
 #include <NCollection_Sequence.hxx>
 
 #include <cstdio>
+#include <chrono>
+#include <cstdlib>
+#include <functional>
+#include <thread>
 
 // The constant defines the maximal value to enlarge surfaces.
 // It is limited to 1.e+7. This limitation is justified by the
@@ -1266,6 +1270,62 @@ static TopoDS_Edge Glue(const TopoDS_Edge&   E1,
 
 //=================================================================================================
 
+// EngineeringStudio 0036 (the owner's condition, 2026-12-29): every piece two neighbouring faces
+// meet along is taken by the number of its edge, and a piece without an edge has the number -1:
+// BOPDS_DS::Shape(-1) then reads outside its table and the process stops. With
+// BRepOffset_SetPiecesWithoutEdgeLeftOut(1), on the calling thread, a piece is taken only if it has
+// an edge, else it is left out: the faces meet along the pieces that have one, and an offset that
+// cannot be made of them fails as it does otherwise. Off by default: as before.
+static thread_local bool toLeaveOut36 = false;
+
+extern "C" Standard_EXPORT void BRepOffset_SetPiecesWithoutEdgeLeftOut(int theOn)
+{
+  toLeaveOut36 = theOn != 0;
+}
+
+// EngineeringStudio 0036, log only: ES_DBG_OFFSET_PIECES=<file> - while the switch is on, every
+// pair of faces met: its pieces, how many have an edge, each left out
+static std::FILE* opLog()
+{
+  static std::FILE* f = [] {
+    const char* p = std::getenv("ES_DBG_OFFSET_PIECES");
+    return p != nullptr && *p != 0 ? std::fopen(p, "a") : (std::FILE*)nullptr;
+  }();
+  return f;
+}
+
+static double opNow()
+{
+  return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+static int opTid()
+{
+  return (int)(std::hash<std::thread::id>{}(std::this_thread::get_id()) % 100000);
+}
+
+// whether the piece has an edge; asked only while the switch is on (as before otherwise: every
+// piece taken)
+static bool hasEdge36(const int theEdge, const char* theWhere, int& theLeftOut)
+{
+  if (!toLeaveOut36 || theEdge >= 0)
+  {
+    return true;
+  }
+  ++theLeftOut;
+  if (std::FILE* const f = opLog())
+  {
+    std::fprintf(f,
+                 "%.3f tid %d   %s: CONDITION, the piece has an edge: NO (number %d) - left out\n",
+                 opNow(),
+                 opTid(),
+                 theWhere,
+                 (int)theEdge);
+    std::fflush(f);
+  }
+  return false;
+}
+
 static void CheckIntersFF(BOPDS_DS* const&                                               pDS,
                           const TopoDS_Edge&                                             RefEdge,
                           NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& TrueEdges)
@@ -1273,6 +1333,7 @@ static void CheckIntersFF(BOPDS_DS* const&                                      
   NCollection_DynamicArray<BOPDS_InterfFF>& aFFs = pDS->InterfFF();
   int                                       aNb  = aFFs.Length();
   int                                       i, j, nbe = 0;
+  int                                       aLeftOut36 = 0; // EngineeringStudio 0036
 
   TopoDS_Compound Edges;
   BRep_Builder    BB;
@@ -1294,9 +1355,13 @@ static void CheckIntersFF(BOPDS_DS* const&                                      
 
       for (; aPBIt.More(); aPBIt.Next())
       {
-        const occ::handle<BOPDS_PaveBlock>& aPB    = aPBIt.Value();
-        int                                 nSect  = aPB->Edge();
-        const TopoDS_Edge&                  anEdge = *(TopoDS_Edge*)&pDS->Shape(nSect);
+        const occ::handle<BOPDS_PaveBlock>& aPB   = aPBIt.Value();
+        int                                 nSect = aPB->Edge();
+        if (!hasEdge36(nSect, "the pieces near the old edge", aLeftOut36))
+        {
+          continue; // EngineeringStudio 0036
+        }
+        const TopoDS_Edge& anEdge = *(TopoDS_Edge*)&pDS->Shape(nSect);
         BB.Add(Edges, anEdge);
         nbe++;
       }
@@ -1503,6 +1568,7 @@ void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
   L2.Clear();
   TopAbs_Orientation O1, O2;
   BRep_Builder       BB;
+  int                aPieces36 = 0, aLeftOut36 = 0; // EngineeringStudio 0036
   //
   const occ::handle<IntTools_Context>& aContext = aPF.Context();
   //
@@ -1523,9 +1589,14 @@ void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
 
       for (; aPBIt.More(); aPBIt.Next())
       {
-        const occ::handle<BOPDS_PaveBlock>& aPB    = aPBIt.Value();
-        int                                 nSect  = aPB->Edge();
-        const TopoDS_Edge&                  anEdge = *(TopoDS_Edge*)&pDS->Shape(nSect);
+        const occ::handle<BOPDS_PaveBlock>& aPB   = aPBIt.Value();
+        int                                 nSect = aPB->Edge();
+        ++aPieces36;
+        if (!hasEdge36(nSect, "the pieces of two faces", aLeftOut36))
+        {
+          continue; // EngineeringStudio 0036
+        }
+        const TopoDS_Edge& anEdge = *(TopoDS_Edge*)&pDS->Shape(nSect);
         if (!TrueEdges.IsEmpty() && !TrueEdges.Contains(anEdge))
         {
           continue;
@@ -1593,6 +1664,25 @@ void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
         L2.Append(anEdge.Oriented(O2));
       }
     }
+  }
+
+  if (std::FILE* const f = toLeaveOut36 ? opLog() : nullptr) // EngineeringStudio 0036
+  {
+    std::fprintf(f,
+                 "%.3f tid %d faces %p and %p (surfaces of kind %d and %d): %d meeting(s), %d "
+                 "piece(s), %d without an edge, %d taken; the meeting ended %s\n",
+                 opNow(),
+                 opTid(),
+                 (void*)F1.TShape().get(),
+                 (void*)F2.TShape().get(),
+                 (int)aBAS1.GetType(),
+                 (int)aBAS2.GetType(),
+                 (int)aNb,
+                 (int)aPieces36,
+                 (int)aLeftOut36,
+                 (int)L1.Extent(),
+                 aPF.HasErrors() ? "WITH AN ERROR" : "without an error");
+    std::fflush(f);
   }
 
   constexpr double aSameParTol = Precision::Confusion();
