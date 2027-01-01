@@ -93,6 +93,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <BRepClass3d_ReadingRules.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <IntTools_ReadingRules.hxx>
+#include <gp.hxx>
+#include <functional>
+#include <string>
+#include <vector>
 
 //=================================================================================================
 
@@ -4228,13 +4235,103 @@ bool ChFi3d_ComputeCurves(const occ::handle<Adaptor3d_Surface>& S1,
   // At this stage :
   // classic intersections have failed, the path is approached in vain.
 
+  // EngineeringStudio 0039, C2 (the owner's condition): worked out by the condition, the old way,
+  // or both - this function is called again within.
+  typedef BRepClass3d_ReadingRules RR39;
+  const int                        aWay39 = RR39::Way(RR39::CornerCrossing);
+  if (aWay39 != RR39::Off && RR39::Doing::Now(RR39::CornerCrossing) == 0)
+  {
+    RR39::Record              aRecord39(RR39::CornerCrossing);
+    occ::handle<Geom_Curve>   aNew3d39;
+    occ::handle<Geom2d_Curve> aNew139, aNew239;
+    double                    aNewTol39 = tolreached;
+    bool                      isNew39   = false;
+    {
+      RR39::Doing aNow39(RR39::CornerCrossing, 1);
+      isNew39            = ChFi3d_ComputeCurves(S1,
+                                     S2,
+                                     Pardeb,
+                                     Parfin,
+                                     aNew3d39,
+                                     aNew139,
+                                     aNew239,
+                                     tol3d,
+                                     tol2d,
+                                     aNewTol39,
+                                     wholeCurv);
+      aRecord39.NewLooks = RR39::Doing::Looks();
+    }
+    aRecord39.NewDone();
+    const std::string aNote39 = RR39::Doing::Noted();
+    auto              aTake39 = [&] {
+      if (isNew39)
+      {
+        C3d        = aNew3d39;
+        Pc1        = aNew139;
+        Pc2        = aNew239;
+        tolreached = aNewTol39;
+      }
+      return isNew39;
+    };
+    if (!RR39::OldToo(aWay39))
+    {
+      aRecord39.Say(true,
+                    "%.6g mm from end to end, T %.3g: %s, off by at most %.3g mm - %s",
+                    pdeb.Distance(pfin),
+                    tol3d,
+                    isNew39 ? "FOUND" : "NOT FOUND",
+                    aNewTol39,
+                    aNote39.c_str());
+      return aTake39();
+    }
+    bool isOld39 = false;
+    {
+      RR39::Doing aNow39(RR39::CornerCrossing, 2);
+      isOld39            = ChFi3d_ComputeCurves(S1,
+                                     S2,
+                                     Pardeb,
+                                     Parfin,
+                                     C3d,
+                                     Pc1,
+                                     Pc2,
+                                     tol3d,
+                                     tol2d,
+                                     tolreached,
+                                     wholeCurv);
+      aRecord39.OldLooks = RR39::Doing::Looks();
+    }
+    aRecord39.OldDone();
+    // the same: both found, neither worse than the other by more than T
+    aRecord39.Say(
+      isNew39 == isOld39 && (!isNew39 || std::abs(aNewTol39 - tolreached) <= tol3d),
+      "%.6g mm from end to end, T %.3g: %s, off by at most %.3g mm - %s; before: %s, %.3g mm",
+      pdeb.Distance(pfin),
+      tol3d,
+      isNew39 ? "FOUND" : "NOT FOUND",
+      aNewTol39,
+      aNote39.c_str(),
+      isOld39 ? "FOUND" : "NOT FOUND",
+      tolreached);
+    return RR39::UsesNew(aWay39) ? aTake39() : isOld39;
+  }
+  // By the condition: the walk begins at the middle between the two known ends, else nearer to one
+  // end and to the other, half the way each time, while that is farther than T from the end (an end
+  // lies on both surfaces: the nearer, the surer a place where they meet is found). The step is
+  // halved while the line through the walked points leaves them by more than T, or they are fewer
+  // than the curve's fit needs (its greatest degree and one). WHY IT ENDS: a step no longer than T
+  // is the last. Before: 6 places between 0.2 and 0.7 of the way, more than 30 points, a step of at
+  // least 0.0001, and a sag of a thousandth of the distance.
+  const bool   byRule39     = RR39::Doing::Now(RR39::CornerCrossing) == 1;
+  const double aWhole39     = pdeb.Distance(pfin);
+  const int    aFitDegree39 = 8; // GeomInt_WLApprox below: SetParameters (tolap, tol2d, 4, 8, ...)
+
   double Step = 0.1;
   for (;;)
   {
     // Attention the parameters of arrow for the path and
     // the tolerance for the approximation can't be taken as those of the
     // Builder, so they are reestimated as much as possible.
-    double           fleche = 1.e-3 * pdeb.Distance(pfin);
+    double           fleche = byRule39 ? tol3d : 1.e-3 * pdeb.Distance(pfin);
     double           tolap  = 1.e-7;
     IntWalk_PWalking IntKK(S1, S2, tol3d, tol3d, fleche, Step);
 
@@ -4244,8 +4341,30 @@ bool ChFi3d_ComputeCurves(const occ::handle<Adaptor3d_Surface>& S1,
     bool                       depok = false;
     IntSurf_PntOn2S            pintdep;
     NCollection_Array1<double> depart(1, 4);
-    for (int ipdep = 2; ipdep <= 7 && !depok; ipdep++)
+    if (byRule39)
     {
+      for (double aWay = 0.5; !depok && (aWay == 0.5 || aWay * aWhole39 > tol3d); aWay /= 2.)
+      {
+        for (int aSide = 0; aSide < (aWay == 0.5 ? 1 : 2) && !depok; ++aSide)
+        {
+          const double anAlpha = aSide == 0 ? aWay : 1. - aWay;
+          for (int k = 1; k <= 4; ++k)
+          {
+            depart(k) = anAlpha * Pardeb(k) + (1. - anAlpha) * Parfin(k);
+          }
+          RR39::Doing::Look();
+          depok = IntKK.PerformFirstPoint(depart, pintdep);
+          if (!depok)
+          {
+            RR39::Doing::Note("no place found where they meet, down to %.3g mm from an end",
+                              aWay * aWhole39);
+          }
+        }
+      }
+    }
+    for (int ipdep = 2; ipdep <= 7 && !depok && !byRule39; ipdep++)
+    {
+      RR39::Doing::Look();
       double alpha        = 0.1 * ipdep;
       double unmoinsalpha = 1. - alpha;
       depart(1)           = alpha * Pardeb(1) + unmoinsalpha * Parfin(1);
@@ -4264,8 +4383,47 @@ bool ChFi3d_ComputeCurves(const occ::handle<Adaptor3d_Surface>& S1,
     {
       return false;
     }
-    if (IntKK.NbPoints() <= 30)
+    if (byRule39)
     {
+      // how far a point lies from the straight line between its two neighbours: the line between
+      // two points leaves the crossing by less
+      const occ::handle<IntSurf_LineOn2S>& aLine39 = IntKK.Line();
+      const int                            aNb39   = IntKK.NbPoints();
+      double                               aSag39  = 0.;
+      for (int k = 2; k < aNb39; ++k)
+      {
+        const gp_Pnt a = aLine39->Value(k - 1).Value(), b = aLine39->Value(k + 1).Value(),
+                     m = aLine39->Value(k).Value();
+        const gp_Vec aChord(a, b);
+        const double aLength = aChord.Magnitude();
+        aSag39 =
+          std::max(aSag39,
+                   aLength > gp::Resolution() ? gp_Vec(a, m).Crossed(aChord).Magnitude() / aLength
+                                              : a.Distance(m));
+      }
+      RR39::Doing::Look();
+      const bool isEnough39 = aNb39 > aFitDegree39 && aSag39 <= tol3d;
+      RR39::Doing::Note(
+        "%d points, step %.3g, a point at most %.3g mm off its neighbours' line: %s",
+        (int)aNb39,
+        Step,
+        aSag39,
+        isEnough39              ? "ENOUGH"
+        : aNb39 <= aFitDegree39 ? "too few for the fit"
+                                : "farther than T");
+      if (!isEnough39)
+      {
+        Step *= 0.5;
+        if (Step * aWhole39 <= tol3d)
+        {
+          return false;
+        }
+        continue;
+      }
+    }
+    if (!byRule39 && IntKK.NbPoints() <= 30)
+    {
+      RR39::Doing::Look();
       Step *= 0.5;
       if (Step <= 0.0001)
       {
@@ -6000,7 +6158,104 @@ bool ChFi3d_IsPseudoSeam(const TopoDS_Edge& E, const TopoDS_Face& F)
 occ::handle<Geom_BSplineCurve> ChFi3d_ApproxByC2(const occ::handle<Geom_Curve>& C)
 {
   double First = C->FirstParameter(), Last = C->LastParameter();
-  int    NbPoints = 101;
+  // EngineeringStudio 0039, C3 (the owner's condition): the points the curve is fitted through lie
+  // where it is halved while a piece is not straight within the fit's own tolerance (1e-3 mm,
+  // below), and are no fewer than the fit's greatest degree and one. WHY IT ENDS: every round
+  // halves the pieces, and a short enough piece is straight (IntTools_ReadingRules::Halve). Before:
+  // 101 points at equal parameters, for a nearly straight curve as for a wavy one.
+  typedef BRepClass3d_ReadingRules RR39;
+  const int                        aWay39 = RR39::Way(RR39::FreeCurve);
+  if (aWay39 != RR39::Off)
+  {
+    RR39::Record                aRecord39(RR39::FreeCurve);
+    const double                aFit39       = 1.000001e-3;
+    const int                   aFitDegree39 = 8;
+    const GeomAdaptor_Curve     aCurve39(C);
+    std::vector<double>         aCuts39;
+    IntTools_ReadingRules::Path aPath39 =
+      IntTools_ReadingRules::PathOf(aCurve39, First, Last, aFit39);
+    IntTools_ReadingRules::Halve(aPath39,
+                                 std::function<bool(double)>(),
+                                 std::function<bool(double, double, double)>(),
+                                 &aCuts39,
+                                 aRecord39.NewLooks);
+    while ((int)aCuts39.size() <= aFitDegree39)
+    {
+      std::vector<double> aFiner39;
+      for (size_t k = 0; k + 1 < aCuts39.size(); ++k)
+      {
+        aFiner39.push_back(aCuts39[k]);
+        aFiner39.push_back((aCuts39[k] + aCuts39[k + 1]) / 2.);
+      }
+      aFiner39.push_back(aCuts39.back());
+      aCuts39.swap(aFiner39);
+    }
+    NCollection_Array1<gp_Pnt> aPoints39(1, (int)aCuts39.size());
+    for (int k = 1; k <= aPoints39.Upper(); ++k)
+    {
+      aPoints39(k) = C->Value(aCuts39[k - 1]);
+    }
+    aRecord39.NewLooks += aPoints39.Upper();
+    GeomAPI_PointsToBSpline              aFitted39(aPoints39,
+                                      Approx_ChordLength,
+                                      3,
+                                      aFitDegree39,
+                                      GeomAbs_C2,
+                                      aFit39);
+    const occ::handle<Geom_BSplineCurve> aNew39 =
+      aFitted39.IsDone() ? aFitted39.Curve() : occ::handle<Geom_BSplineCurve>();
+    aRecord39.NewDone();
+    if (!RR39::OldToo(aWay39) && !aNew39.IsNull())
+    {
+      aRecord39.Say(true,
+                    "fitted through %d points (straight between them within %.3g mm): %d poles",
+                    (int)aPoints39.Upper(),
+                    aFit39,
+                    (int)aNew39->NbPoles());
+      return aNew39;
+    }
+    occ::handle<Geom_BSplineCurve> anOld39;
+    {
+      NCollection_Array1<gp_Pnt> aPoints(1, 101);
+      for (int i = 1; i <= 101; ++i)
+      {
+        aPoints(i) = i == 101 ? C->Value(Last) : C->Value(First + (i - 1) * (Last - First) / 100);
+      }
+      anOld39 =
+        GeomAPI_PointsToBSpline(aPoints, Approx_ChordLength, 3, 8, GeomAbs_C2, 1.000001e-3).Curve();
+      aRecord39.OldLooks = 101;
+    }
+    aRecord39.OldDone();
+    double aNewOff39 = RealLast(),
+           anOldOff39 =
+             0.; // how far the curve's own points between the fitted ones lie from each fit
+    if (!aNew39.IsNull())
+    {
+      aNewOff39 = 0.;
+      for (size_t k = 0; k + 1 < aCuts39.size(); ++k)
+      {
+        const gp_Pnt                p = C->Value((aCuts39[k] + aCuts39[k + 1]) / 2.);
+        GeomAPI_ProjectPointOnCurve aToNew(p, aNew39), aToOld(p, anOld39);
+        if (aToNew.NbPoints() > 0)
+        {
+          aNewOff39 = std::max(aNewOff39, aToNew.LowerDistance());
+        }
+        if (aToOld.NbPoints() > 0)
+        {
+          anOldOff39 = std::max(anOldOff39, aToOld.LowerDistance());
+        }
+      }
+    }
+    aRecord39.Say(
+      !aNew39.IsNull() && aNewOff39 <= std::max(anOldOff39, aFit39),
+      "fitted through %d points: %s, off by at most %.3g mm; before through 101: %.3g mm",
+      (int)aPoints39.Upper(),
+      aNew39.IsNull() ? "NOT FITTED" : "fitted",
+      aNewOff39,
+      anOldOff39);
+    return RR39::UsesNew(aWay39) && !aNew39.IsNull() ? aNew39 : anOld39;
+  }
+  int NbPoints = 101;
 
   NCollection_Array1<gp_Pnt> Points(1, NbPoints);
   double                     delta = (Last - First) / (NbPoints - 1);

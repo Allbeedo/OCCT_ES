@@ -2311,6 +2311,70 @@ double ResolutionCoeff(const BRepAdaptor_Curve& theBAC, const IntTools_Range& th
       aDt  = (aT2 - aT1) / aNbP;
       aT   = aT1;
       kMin = 10.;
+      // EngineeringStudio 0039, C3 (the owner's condition): how fast the curve runs at most, from
+      // its speed at the pieces' ends and middles, halved while the middle runs so much faster than
+      // both ends that a step of the tolerance T made from them would go farther than T by more
+      // than OCCT's precision for places (1e-9 mm). WHY IT ENDS: every halving brings a smooth
+      // curve's middle speed nearer to its ends'; a piece in which the curve moves no more than T
+      // is not halved. Before: 30 pieces' chords.
+      typedef BRepClass3d_ReadingRules RR39;
+      const int                        aWay39 = RR39::Way(RR39::FreeCurve);
+      RR39::Record                     aRecord39(RR39::FreeCurve);
+      double                           aNew39 = 0.;
+      if (aWay39 != RR39::Off)
+      {
+        const double aTol39 = std::max(theBAC.Tolerance(), Precision::Confusion());
+        auto         aSpeed = [&](double t) {
+          gp_Pnt p;
+          gp_Vec v;
+          ++aRecord39.NewLooks;
+          theBAC.D1(t, p, v);
+          return v.Magnitude();
+        };
+
+        struct Piece
+        {
+          double A, B, SpeedA, SpeedB;
+        };
+
+        std::vector<Piece> aPieces;
+        aPieces.push_back({aT1, aT2, aSpeed(aT1), aSpeed(aT2)});
+        double aFastest = std::max(aPieces[0].SpeedA, aPieces[0].SpeedB);
+        while (!aPieces.empty())
+        {
+          const Piece a = aPieces.back();
+          aPieces.pop_back();
+          const double m = (a.A + a.B) / 2.;
+          if (!(m > a.A && m < a.B))
+          {
+            continue;
+          }
+          const double aMid = aSpeed(m), aEnds = std::max(a.SpeedA, a.SpeedB);
+          const bool   isFaster = aEnds <= gp::Resolution()
+                                    ? aMid > gp::Resolution()
+                                    : (aMid / aEnds - 1.) * aTol39 > Precision::Intersection();
+          const bool   isWhole =
+            a.A == aT1 && a.B == aT2; // the halves of the whole are always looked at: a wave may
+                                      // run as fast at its middle as at its ends
+          aFastest = std::max(aFastest, aMid);
+          if ((isFaster || isWhole) && aMid * (a.B - a.A) > aTol39)
+          {
+            aPieces.push_back({a.A, m, a.SpeedA, aMid});
+            aPieces.push_back({m, a.B, aMid, a.SpeedB});
+          }
+        }
+        aNew39 = aFastest > gp::Resolution() ? std::min(kMin, 1. / aFastest) : kMin;
+        aRecord39.NewDone();
+        if (!RR39::OldToo(aWay39))
+        {
+          aRecord39.Say(true,
+                        "it runs at most %.6g mm for a unit of its parameter (T %.3g)",
+                        aFastest,
+                        aTol39);
+          aResCoeff = aNew39;
+          break;
+        }
+      }
       //
       theBAC.D0(aT1, aP1);
       for (i = 1; i <= aNbP; ++i)
@@ -2326,6 +2390,20 @@ double ResolutionCoeff(const BRepAdaptor_Curve& theBAC, const IntTools_Range& th
         aP1 = aP2;
       }
       //
+      if (aWay39 != RR39::Off)
+      {
+        aRecord39.OldLooks = aNbP + 1;
+        aRecord39.OldDone();
+        const double aTol39 = std::max(theBAC.Tolerance(), Precision::Confusion());
+        aRecord39.Say(std::abs(aNew39 / kMin - 1.) * aTol39 <= Precision::Confusion(),
+                      "%.9g of its parameter for a mm; before %.9g",
+                      aNew39,
+                      kMin);
+        if (RR39::UsesNew(aWay39))
+        {
+          kMin = aNew39;
+        }
+      }
       aResCoeff = kMin;
       break;
     }
@@ -2398,6 +2476,77 @@ double CurveDeflection(const BRepAdaptor_Curve& theBAC, const IntTools_Range& th
   aDefl = 0;
   aNbP  = 10;
   theRange.Range(aT1, aT2);
+  // EngineeringStudio 0039, C3 (the owner's condition): how much the edge turns in all, piece by
+  // piece (a B-spline's own pieces to begin with). A piece is halved while its halves together turn
+  // more than the whole piece, by an angle that takes the curve off by more than OCCT's precision
+  // over the piece's length: a piece that bends one way only turns no more however finely it is
+  // cut. WHY IT ENDS: what the halves add shrinks with every halving, and a piece in which the
+  // curve moves no more than the precision is not halved. Only which of two edges turns more is
+  // asked. Before: 10 pieces.
+  typedef BRepClass3d_ReadingRules RR39;
+  const int                        aWay39 =
+    theBAC.GetType() == GeomAbs_Circle
+                             ? (int)RR39::Off
+                             : RR39::Way(RR39::FreeCurve); // a circle turns by its angle however it is cut
+  RR39::Record aRecord39(RR39::FreeCurve);
+  double       aNew39 = 0.;
+  if (aWay39 != RR39::Off)
+  {
+    const IntTools_ReadingRules::Path aPath39 =
+      IntTools_ReadingRules::PathOf(theBAC, aT1, aT2, Precision::Confusion());
+
+    struct End
+    {
+      double T;
+      gp_Pnt P;
+      gp_Vec V;
+    };
+
+    auto aLook = [&](double t) {
+      End e;
+      e.T = t;
+      ++aRecord39.NewLooks;
+      theBAC.D1(t, e.P, e.V);
+      return e;
+    };
+    auto aTurn = [](const End& a, const End& b) {
+      return a.V.Magnitude() > gp::Resolution() && b.V.Magnitude() > gp::Resolution()
+               ? gp_Dir(a.V).Angle(gp_Dir(b.V))
+               : 0.;
+    };
+    std::vector<std::pair<End, End>> aPieces39;
+    End                              aBefore39 = aLook(aPath39.Nodes.front());
+    for (size_t k = 1; k < aPath39.Nodes.size(); ++k)
+    {
+      const End aNow39 = aLook(aPath39.Nodes[k]);
+      aPieces39.push_back({aBefore39, aNow39});
+      aBefore39 = aNow39;
+    }
+    while (!aPieces39.empty())
+    {
+      const std::pair<End, End> a = aPieces39.back();
+      aPieces39.pop_back();
+      const End    m       = aLook((a.first.T + a.second.T) / 2.);
+      const double aHalves = aTurn(a.first, m) + aTurn(m, a.second),
+                   aLength = a.first.P.Distance(m.P) + m.P.Distance(a.second.P);
+      if ((aHalves - aTurn(a.first, a.second)) * aLength > Precision::Confusion()
+          && a.second.T - a.first.T > aPath39.Least && m.T > a.first.T && m.T < a.second.T)
+      {
+        aPieces39.push_back({a.first, m});
+        aPieces39.push_back({m, a.second});
+      }
+      else
+      {
+        aNew39 += aHalves;
+      }
+    }
+    aRecord39.NewDone();
+    if (!RR39::OldToo(aWay39))
+    {
+      aRecord39.Say(true, "turns by %.6g", aNew39);
+      return aNew39;
+    }
+  }
   aDt = (aT2 - aT1) / aNbP;
   aT  = aT1;
   //
@@ -2414,6 +2563,21 @@ double CurveDeflection(const BRepAdaptor_Curve& theBAC, const IntTools_Range& th
     aV1 = aV2;
   }
   //
+  if (aWay39 != RR39::Off)
+  {
+    aRecord39.OldLooks = aNbP + 1;
+    aRecord39.OldDone();
+    // a turn there and back between two of the ten places is not seen by them: the finer sum is
+    // never the smaller, so only a smaller one is a difference
+    aRecord39.Say(aNew39 >= aDefl - Precision::Confusion(),
+                  "turns by %.6g; before %.6g in 10 pieces",
+                  aNew39,
+                  aDefl);
+    if (RR39::UsesNew(aWay39))
+    {
+      return aNew39;
+    }
+  }
   return aDefl;
 }
 

@@ -98,6 +98,8 @@
 #include <GeomProjLib.hxx>
 
 #include <cmath>
+#include <BRepClass3d_ReadingRules.hxx>
+#include <vector>
 
 IMPLEMENT_STANDARD_RTTIEXT(ShapeUpgrade_UnifySameDomain, Standard_Transient)
 
@@ -296,6 +298,118 @@ static bool TryMakeLine(const occ::handle<Geom2d_Curve>& thePCurve,
   anOffset *= theFirst;
   gp_Pnt2d anOrigin = aFirstPnt.Translated(anOffset);
   gp_Lin2d aLin(anOrigin, aDir);
+
+  // EngineeringStudio 0039, C4 (the owner's condition): a curve of poles lies inside their hull:
+  // straight when every pole of the piece asked about lies no farther than OCCT's precision P from
+  // the line. Else its middle: farther than P says no; else the two halves, whose poles lie nearer
+  // to them. WHY IT ENDS: a piece no longer than P is not halved, and a piece's poles close in on
+  // it with every halving. Before: 9 places, so a wave between two of them was not seen.
+  typedef BRepClass3d_ReadingRules RR39;
+  const int                        aWay39 = RR39::Way(RR39::StraightLine);
+  RR39::Record                     aRecord39(RR39::StraightLine);
+  bool                             isNew39   = false;
+  double                           aNewOff39 = 0., anOldOff39 = 0.;
+  if (aWay39 != RR39::Off)
+  {
+    occ::handle<Geom2d_Curve> aBasis39 = thePCurve;
+    while (aBasis39->IsKind(STANDARD_TYPE(Geom2d_TrimmedCurve)))
+    {
+      aBasis39 = occ::handle<Geom2d_TrimmedCurve>::DownCast(aBasis39)->BasisCurve();
+    }
+    occ::handle<Geom2d_BSplineCurve> aWhole39 =
+      occ::handle<Geom2d_BSplineCurve>::DownCast(aBasis39);
+    if (aWhole39.IsNull())
+    {
+      aWhole39 = Geom2dConvert::CurveToBSplineCurve(aBasis39);
+    }
+    const double aLeast39 = [&] {
+      double aStep = 0.;
+      aWhole39->Resolution(Precision::Confusion(), aStep);
+      return aStep;
+    }();
+
+    struct Piece
+    {
+      double A, B;
+    };
+
+    std::vector<Piece> aPieces39;
+    aPieces39.push_back({theFirst, theLast});
+    isNew39 = true;
+    while (!aPieces39.empty() && isNew39)
+    {
+      const Piece a = aPieces39.back();
+      aPieces39.pop_back();
+      occ::handle<Geom2d_BSplineCurve> aPart39 =
+        occ::handle<Geom2d_BSplineCurve>::DownCast(aWhole39->Copy());
+      if (a.B - a.A > Precision::PConfusion())
+      {
+        aPart39->Segment(a.A, a.B);
+      }
+      double aFar39 = 0.;
+      for (int k = 1; k <= aPart39->NbPoles(); ++k)
+      {
+        aFar39 = std::max(aFar39, aLin.Distance(aPart39->Pole(k)));
+      }
+      aRecord39.NewLooks += aPart39->NbPoles();
+      if (aFar39 <= Precision::Confusion())
+      {
+        aNewOff39 = std::max(aNewOff39, aFar39);
+        continue;
+      }
+      const double m      = (a.A + a.B) / 2.;
+      const double aOff39 = aLin.Distance(aWhole39->Value(m));
+      aNewOff39           = std::max(aNewOff39, aOff39);
+      ++aRecord39.NewLooks;
+      if (aOff39 > Precision::Confusion())
+      {
+        isNew39 = false;
+      }
+      else if (a.B - a.A > aLeast39 && m > a.A && m < a.B)
+      {
+        aPieces39.push_back({a.A, m});
+        aPieces39.push_back({m, a.B});
+      }
+    }
+    aRecord39.NewDone();
+    if (!RR39::OldToo(aWay39))
+    {
+      aRecord39.Say(true,
+                    "%s, off by at most %.3g seen (P %.3g)",
+                    isNew39 ? "STRAIGHT" : "NOT STRAIGHT",
+                    aNewOff39,
+                    Precision::Confusion());
+      if (!isNew39)
+      {
+        return false;
+      }
+      theLine = new Geom2d_Line(aLin);
+      return true;
+    }
+    bool isOld39 = true;
+    for (int i = 1; i < 10 && isOld39; i++)
+    {
+      anOldOff39 =
+        std::max(anOldOff39,
+                 aLin.Distance(thePCurve->Value(theFirst + i * (theLast - theFirst) / 10)));
+      ++aRecord39.OldLooks;
+      isOld39 = anOldOff39 <= Precision::Confusion();
+    }
+    aRecord39.OldDone();
+    aRecord39.Say(isNew39 == isOld39,
+                  "%s, off by at most %.3g seen (P %.3g); before: %s, %.3g",
+                  isNew39 ? "STRAIGHT" : "NOT STRAIGHT",
+                  aNewOff39,
+                  Precision::Confusion(),
+                  isOld39 ? "STRAIGHT" : "NOT STRAIGHT",
+                  anOldOff39);
+    if (!(RR39::UsesNew(aWay39) ? isNew39 : isOld39))
+    {
+      return false;
+    }
+    theLine = new Geom2d_Line(aLin);
+    return true;
+  }
 
   const int NbSamples = 10;
   double    aDelta    = (theLast - theFirst) / NbSamples;

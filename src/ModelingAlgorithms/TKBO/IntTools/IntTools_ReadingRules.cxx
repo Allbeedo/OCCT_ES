@@ -29,7 +29,7 @@ const char* const THE_NAMES[10] = {"",
                                    "moved off a border",
                                    "edges narrowed down to their meeting"};
 
-thread_local IntTools_ReadingRules::Value tValue = {0., 0};
+thread_local IntTools_ReadingRules::Value tValue = {0., 0, {0., 0}};
 
 double now()
 {
@@ -116,18 +116,22 @@ extern "C" void IntTools_SetReadingRules(double thePrecisionMm, int theMode)
 
 IntTools_ReadingRules::Value IntTools_ReadingRules::Current()
 {
-  return tValue;
+  Value aValue = tValue;
+  aValue.Solid = BRepClass3d_ReadingRules::Current();
+  return aValue;
 }
 
 IntTools_ReadingRules::Here::Here(const Value& theValue)
-    : myBefore(tValue)
+    : myBefore(Current())
 {
   tValue = theValue;
+  BRepClass3d_ReadingRules::Set(theValue.Solid);
 }
 
 IntTools_ReadingRules::Here::~Here()
 {
   tValue = myBefore;
+  BRepClass3d_ReadingRules::Set(myBefore.Solid);
 }
 
 int IntTools_ReadingRules::Way(int theRule)

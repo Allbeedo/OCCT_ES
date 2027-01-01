@@ -14,6 +14,7 @@
 
 #include <functional>
 #include <vector>
+#include <BRepClass3d_ReadingRules.hxx>
 
 //! mode 0 off; 1 the conditions; 2 both, compared, the old result used; 3 both, compared, the
 //! conditions' result used. For the calling thread.
@@ -34,6 +35,8 @@ public:
   {
     double P;
     int    Mode;
+    BRepClass3d_ReadingRules::Value
+      Solid; //!< 0039: the conditions of the libraries below, taken over with these
   };
 
   //! What the calling thread builds by.

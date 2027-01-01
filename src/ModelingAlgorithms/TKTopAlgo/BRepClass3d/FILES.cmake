@@ -11,6 +11,8 @@ set(OCCT_BRepClass3d_FILES
   BRepClass3d_Intersector3d.hxx
   BRepClass3d_Intersector3d.lxx
 
+  BRepClass3d_ReadingRules.cxx
+  BRepClass3d_ReadingRules.hxx
   BRepClass3d_SClassifier.cxx
   BRepClass3d_SClassifier.hxx
   BRepClass3d_SolidClassifier.cxx
