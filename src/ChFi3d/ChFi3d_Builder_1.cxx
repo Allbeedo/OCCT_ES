@@ -860,6 +860,52 @@ void ChFi3d_Builder::PerformExtremity (const Handle(ChFiDS_Spine)& Spine)
   }
 }
 
+// EngineeringStudio 0041 (the owner, 2026-12-30: "write this third condition the same way (only for our reading, with logs)"), only for a drawing reading: the walk along a chain
+// of smooth edges, forwards or backwards. CONDITION: the next edge is not in this walk already, going the same way. WHY THIS ENDS: a shape has a number of edges, each with two
+// ways to go along it, and no edge joins twice the same way. Where a walk goes next depends on its last edge and its way alone: once one comes back, the walk would repeat for
+// ever (a line running smoothly into a circle, like a "6"). The chain ends there as at any corner it does not go round. Until then nothing is changed: every walk that ends
+// without the condition ends the same with it (an edge met the other way round is no repeat). No time and no fixed count is asked. Before: no end at all.
+namespace
+{
+class ChainWalk41
+{
+public:
+  ChainWalk41 (const char* theWay, const TopoDS_Edge& theFirst) : myOn (BRepClass3d_ReadingRules::Way (7) != BRepClass3d_ReadingRules::Off), myStopped (false), myWay (theWay)
+  { if (myOn) myEdges.push_back (theFirst); }
+
+  //! Whether the edge joins the walk; no when it is in it already, going the same way.
+  bool Joins (const TopoDS_Edge& theEdge, const TopAbs_Orientation theWay, const TopoDS_Vertex& theAt)
+  {
+    if (!myOn) return true;
+    for (const TopoDS_Edge& anEdge : myEdges)
+    {
+      if (!anEdge.IsSame (theEdge) || anEdge.Orientation() != theWay) continue;
+      const gp_Pnt aPnt = BRep_Tool::Pnt (theAt);
+      ChFi3d_LogCornerWalk ("C7 chain of smooth edges, %s: CONDITION, the next edge is not in the walk already, going the same way: NO at (%.6g, %.6g, %.6g) after %d edge(s) - the chain ends there",
+        myWay, aPnt.X(), aPnt.Y(), aPnt.Z(), (int)myEdges.size());
+      myStopped = true;
+      return false;
+    }
+    TopoDS_Edge aNew = theEdge;
+    aNew.Orientation (theWay);
+    myEdges.push_back (aNew);
+    return true;
+  }
+
+  void Ended (const ChFiDS_State theState) const
+  {
+    if (myOn && !myStopped)
+      ChFi3d_LogCornerWalk ("C7 chain of smooth edges, %s: CONDITION, the next edge is not in the walk already, going the same way: YES at each of %d edge(s); it ends %s", myWay, (int)myEdges.size(),
+        theState == ChFiDS_Closed ? "at its start, closed" : theState == ChFiDS_BreakPoint ? "at a corner" : "where no edge goes on");
+  }
+
+private:
+  bool                     myOn, myStopped;
+  const char*              myWay;
+  std::vector<TopoDS_Edge> myEdges;
+};
+}
+
 //=======================================================================
 //function : PerformElement
 //purpose  :  find all mutually tangent edges ;
@@ -948,6 +994,7 @@ Standard_Boolean ChFi3d_Builder::PerformElement(const Handle(ChFiDS_Spine)& Spin
   else { // Downstream progression
     FVEc = VStart;
     TopAbs_Orientation Or1;
+    ChainWalk41 aWalk41 ("forwards", Ec);   // EngineeringStudio 0041
     while (!Fini) {
       CurSt = ChFiDS_FreeBoundary;
       Wl = BRep_Tool::Parameter(LVEc,Ec);
@@ -985,6 +1032,7 @@ Standard_Boolean ChFi3d_Builder::PerformElement(const Handle(ChFiDS_Spine)& Spin
                 TangentOnVertex(LVEc, Ev,myEFMap, ta)) )
 	      OnAjoute=((!rev && av1v2 < ta) || (rev && (M_PI - av1v2) < ta));
 	  }
+	  if (OnAjoute && !aWalk41.Joins (Ev, Or1, FVEv)) { CurSt = ChFiDS_BreakPoint; Fini = Standard_True; break; }   // EngineeringStudio 0041
 	  if (OnAjoute) {
 	    Fini = Standard_False; // If this can be useful (Cf PRO14713)
             TopoDS_Vertex CommonVertex;
@@ -1028,6 +1076,7 @@ Standard_Boolean ChFi3d_Builder::PerformElement(const Handle(ChFiDS_Spine)& Spin
       } 
       Fini = Fini || (Nb == Spine->NbEdges());
     }
+    aWalk41.Ended (CurSt);   // EngineeringStudio 0041
     Spine->SetLastStatus(CurSt);
     if (CurSt == ChFiDS_Closed) {
       Spine->SetFirstStatus(CurSt);
@@ -1038,6 +1087,7 @@ Standard_Boolean ChFi3d_Builder::PerformElement(const Handle(ChFiDS_Spine)& Spin
       FirstFace = TopoDS::Face(myEdgeFirstFace(Ec));
       curor = Ec.Orientation();
       FVEc = VStart;
+      ChainWalk41 aBack41 ("backwards", Ec);   // EngineeringStudio 0041
       while (!Fini) {
 	CurSt = ChFiDS_FreeBoundary;
 	Wl = BRep_Tool::Parameter(FVEc,Ec);
@@ -1072,6 +1122,7 @@ Standard_Boolean ChFi3d_Builder::PerformElement(const Handle(ChFiDS_Spine)& Spin
                 TangentOnVertex(FVEc, Ev,myEFMap, ta)) )
 	      OnAjoute=((!rev && av1v2 < ta) || (rev && (M_PI-av1v2) < ta));
 	    }
+	    if (OnAjoute && !aBack41.Joins (Ev, Or1, LVEv)) { CurSt = ChFiDS_BreakPoint; Fini = Standard_True; break; }   // EngineeringStudio 0041
 	    if  (OnAjoute) {
               TopoDS_Vertex CommonVertex;
               TopExp::CommonVertex(Ec, Ev, CommonVertex);
@@ -1106,6 +1157,7 @@ Standard_Boolean ChFi3d_Builder::PerformElement(const Handle(ChFiDS_Spine)& Spin
 	} 
 	Fini = Fini || (Nb == Spine->NbEdges());
       }
+      aBack41.Ended (CurSt);   // EngineeringStudio 0041
       Spine->SetFirstStatus(CurSt);
     }
   }
