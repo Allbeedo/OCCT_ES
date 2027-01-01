@@ -287,9 +287,11 @@ static Standard_Boolean TryMakeLine(const Handle(Geom2d_Curve)& thePCurve,
   return Standard_True;
 }
 
-static void RemoveEdgeFromMap(const TopoDS_Edge& theEdge,
+// Returns whether the edge was in the map (as OCCT master's RemoveEdgeFromMap does).
+static Standard_Boolean RemoveEdgeFromMap(const TopoDS_Edge& theEdge,
                               TopTools_IndexedDataMapOfShapeListOfShape& theVEmap)
 {
+  Standard_Boolean isRemoved = Standard_False;
   TopoDS_Vertex VV [2];
   TopExp::Vertices(theEdge, VV[0], VV[1]);
   for (Standard_Integer i = 0; i < 2; i++)
@@ -302,11 +304,15 @@ static void RemoveEdgeFromMap(const TopoDS_Edge& theEdge,
     {
       const TopoDS_Shape& anEdge = itl.Value();
       if (anEdge.IsSame(theEdge))
+      {
+        isRemoved = Standard_True;
         Elist.Remove(itl);
+      }
       else
         itl.Next();
     }
   }
+  return isRemoved;
 }
 
 static Standard_Real ComputeMinEdgeSize(const TopTools_SequenceOfShape& theEdges,
@@ -554,7 +560,11 @@ static void RelocatePCurvesToNewUorigin(const TopTools_SequenceOfShape& theEdges
     
     for (;;) //collect pcurves of a contour
     {
-      RemoveEdgeFromMap(CurEdge, theVEmap);
+      // An edge already removed is the one the pass before kept for want of a next edge: the contour ends there (as OCCT master does).
+      // Without this the loop took the same edge again for ever where the next edge's 2D start missed the coordinate tolerance (B707: by
+      // 9.8e-7 rad, the tolerance 1.38e-7 from a sliver's edge).
+      if (!RemoveEdgeFromMap(CurEdge, theVEmap))
+        break; //end of contour in 2d
       theUsedEdges.Add(CurEdge);
       TopoDS_Vertex CurVertex = (anOr == TopAbs_FORWARD)?
         TopExp::LastVertex(CurEdge, Standard_True) : TopExp::FirstVertex(CurEdge, Standard_True);
