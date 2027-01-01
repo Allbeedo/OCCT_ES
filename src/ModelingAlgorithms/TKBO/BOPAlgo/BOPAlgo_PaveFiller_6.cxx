@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <vector>
 // Created by: Peter KURNEV
 // Copyright (c) 2010-2014 OPEN CASCADE SAS
 // Copyright (c) 2007-2010 CEA/DEN, EDF R&D, OPEN CASCADE
@@ -2873,49 +2875,79 @@ void BOPAlgo_PaveFiller::GetStickVertices(const int             nF1,
   NCollection_DynamicArray<BOPDS_InterfVF>& aVFs = myDS->InterfVF();
   NCollection_DynamicArray<BOPDS_InterfEF>& aEFs = myDS->InterfEF();
   //
-  int aNbLines[5] = {aVVs.Length(), aVEs.Length(), aEEs.Length(), aVFs.Length(), aEFs.Length()};
+  int  aNbLines[5] = {aVVs.Length(), aVEs.Length(), aEEs.Length(), aVFs.Length(), aEFs.Length()};
+  auto anInterf    = [&](const int theType, const int theI) -> BOPDS_Interf* {
+    switch (theType)
+    {
+      case 0:
+        return &aVVs(theI);
+      case 1:
+        return &aVEs(theI);
+      case 2:
+        return &aEEs(theI);
+      case 3:
+        return &aVFs(theI);
+      default:
+        return &aEFs(theI);
+    }
+  };
+  // The interferences that made a new vertex, by the shape on their first side: every face pair
+  // asked for its own instead of each pair going through every interference of the model (a pass
+  // over a model of 1,000 faces spent minutes here). Built again when an interference list has
+  // grown.
+  bool isStale = false;
+  for (aTypeInt = 0; aTypeInt < 5; ++aTypeInt)
+    isStale = isStale || myStickIndexSizes[aTypeInt] != aNbLines[aTypeInt];
+  if (isStale)
+  {
+    myStickIndex.Clear();
+    int anOrder = 0;
+    for (aTypeInt = 0; aTypeInt < 5; ++aTypeInt)
+    {
+      for (i = 0; i < aNbLines[aTypeInt]; ++i, ++anOrder)
+      {
+        BOPDS_Interf* aInt = anInterf(aTypeInt, i);
+        if (!aInt->HasIndexNew())
+          continue;
+        aInt->Indices(nS1, nS2);
+        if (!myStickIndex.IsBound(nS1))
+          myStickIndex.Bind(nS1, NCollection_List<int>());
+        myStickIndex.ChangeFind(nS1).Append(anOrder);
+      }
+      myStickIndexSizes[aTypeInt] = aNbLines[aTypeInt];
+    }
+  }
   // collect indices of all shapes from nF1 and nF2.
   aMI.Clear();
   GetFullShapeMap(nF1, aMI);
   GetFullShapeMap(nF2, aMI);
   //
-  // collect VV, VE, EE, VF interferences
-  for (aTypeInt = 0; aTypeInt < 4; ++aTypeInt)
+  // The interferences between shapes of the two faces, in the order the whole lists gave them (VV,
+  // VE, EE, VF, then EF).
+  std::vector<int> anOrders;
+  for (NCollection_Map<int>::Iterator itMI(aMI); itMI.More(); itMI.Next())
   {
-    for (i = 0; i < aNbLines[aTypeInt]; ++i)
-    {
-      BOPDS_Interf* aInt = (aTypeInt == 0)
-                             ? (BOPDS_Interf*)(&aVVs(i))
-                             : ((aTypeInt == 1) ? (BOPDS_Interf*)(&aVEs(i))
-                                                : ((aTypeInt == 2) ? (BOPDS_Interf*)(&aEEs(i))
-                                                                   : (BOPDS_Interf*)(&aVFs(i))));
-      if (aInt->HasIndexNew())
-      {
-        aInt->Indices(nS1, nS2);
-        if (aMI.Contains(nS1) && aMI.Contains(nS2))
-        {
-          nVNew = aInt->IndexNew();
-          myDS->HasShapeSD(nVNew, nVNew);
-          aMVStick.Add(nVNew);
-        }
-      }
-    }
+    const NCollection_List<int>* aList = myStickIndex.Seek(itMI.Value());
+    if (!aList)
+      continue;
+    for (NCollection_List<int>::Iterator itL(*aList); itL.More(); itL.Next())
+      anOrders.push_back(itL.Value());
   }
-  // collect EF interferences
-  for (i = 0; i < aNbLines[4]; ++i)
+  std::sort(anOrders.begin(), anOrders.end());
+  for (const int anOrder : anOrders)
   {
-    const BOPDS_InterfEF& aInt = aEFs(i);
-    if (aInt.HasIndexNew())
-    {
-      aInt.Indices(nS1, nS2);
-      if (aMI.Contains(nS1) && aMI.Contains(nS2))
-      {
-        nVNew = aInt.IndexNew();
-        myDS->HasShapeSD(nVNew, nVNew);
-        aMVStick.Add(nVNew);
-        aMVEF.Add(nVNew);
-      }
-    }
+    int aRest = anOrder;
+    for (aTypeInt = 0; aTypeInt < 4 && aRest >= aNbLines[aTypeInt]; ++aTypeInt)
+      aRest -= aNbLines[aTypeInt];
+    BOPDS_Interf* aInt = anInterf(aTypeInt, aRest);
+    aInt->Indices(nS1, nS2);
+    if (!aMI.Contains(nS1) || !aMI.Contains(nS2))
+      continue;
+    nVNew = aInt->IndexNew();
+    myDS->HasShapeSD(nVNew, nVNew);
+    aMVStick.Add(nVNew);
+    if (aTypeInt == 4)
+      aMVEF.Add(nVNew);
   }
 }
 
