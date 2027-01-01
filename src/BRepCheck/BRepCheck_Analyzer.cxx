@@ -27,6 +27,8 @@
 #include <NCollection_Array1.hxx>
 #include <NCollection_Shared.hxx>
 #include <OSD_Parallel.hxx>
+
+#include <atomic>
 #include <Standard_ErrorHandler.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Mutex.hxx>
@@ -42,9 +44,13 @@ class BRepCheck_ParallelAnalyzer
 {
 public:
   BRepCheck_ParallelAnalyzer (NCollection_Array1< NCollection_Array1<TopoDS_Shape> >& theArray,
-                              const BRepCheck_IndexedDataMapOfShapeResult& theMap)
+                              const BRepCheck_IndexedDataMapOfShapeResult& theMap,
+                              const Message_ProgressRange* theRange = NULL,
+                              std::atomic<bool>* theStopped = NULL)
   : myArray (theArray),
-    myMap (theMap)
+    myMap (theMap),
+    myRange (theRange),
+    myStopped (theStopped)
   {
     //
   }
@@ -55,6 +61,18 @@ public:
     for (Standard_Integer aShapeIter = myArray[theVectorIndex].Lower();
          aShapeIter <= myArray[theVectorIndex].Upper(); ++aShapeIter)
     {
+      if (myRange != NULL)
+      {
+        if (myStopped->load (std::memory_order_relaxed))
+        {
+          return;
+        }
+        if (myRange->UserBreak())
+        {
+          myStopped->store (true, std::memory_order_relaxed);
+          return;
+        }
+      }
       const TopoDS_Shape& aShape = myArray[theVectorIndex][aShapeIter];
       const TopAbs_ShapeEnum aType = aShape.ShapeType();
       const Handle(BRepCheck_Result)& aResult = myMap.FindFromKey (aShape);
@@ -337,6 +355,8 @@ private:
 private:
   NCollection_Array1< NCollection_Array1<TopoDS_Shape> >& myArray;
   const BRepCheck_IndexedDataMapOfShapeResult& myMap;
+  const Message_ProgressRange* myRange;
+  std::atomic<bool>* myStopped;
 };
 
 //=======================================================================
@@ -353,8 +373,34 @@ void BRepCheck_Analyzer::Init (const TopoDS_Shape& theShape,
 
   myShape = theShape;
   myMap.Clear();
+  myIsStopped = Standard_False;
   Put (theShape, B);
   Perform();
+}
+
+//=======================================================================
+//function : Init
+//purpose  : the same, stopping between sub-shapes on a user break
+//=======================================================================
+void BRepCheck_Analyzer::Init (const TopoDS_Shape& theShape,
+                               const Standard_Boolean B,
+                               const Message_ProgressRange& theRange)
+{
+  if (theShape.IsNull())
+  {
+    throw Standard_NullObject ("BRepCheck_Analyzer::Init() - NULL shape");
+  }
+
+  myShape = theShape;
+  myMap.Clear();
+  myIsStopped = Standard_False;
+  Put (theShape, B);
+  if (theRange.UserBreak())
+  {
+    myIsStopped = Standard_True;
+    return;
+  }
+  Perform (theRange);
 }
 
 //=======================================================================
@@ -419,6 +465,16 @@ void BRepCheck_Analyzer::Put (const TopoDS_Shape& theShape,
 //=======================================================================
 void BRepCheck_Analyzer::Perform()
 {
+  // an empty range never reports a user break: every sub-shape is checked, as before
+  Perform (Message_ProgressRange());
+}
+
+//=======================================================================
+//function : Perform
+//purpose  : the same, stopping between sub-shapes on a user break
+//=======================================================================
+void BRepCheck_Analyzer::Perform (const Message_ProgressRange& theRange)
+{
   const Standard_Integer aMapSize = myMap.Size();
   const Standard_Integer aMinTaskSize = 10;
   const Handle(OSD_ThreadPool)& aThreadPool = OSD_ThreadPool::DefaultPool();
@@ -449,8 +505,13 @@ void BRepCheck_Analyzer::Perform()
     aArrayOfArray[aVectIndex][aShapeIndex] = myMap.FindKey (anI);
   }
 
-  BRepCheck_ParallelAnalyzer aParallelAnalyzer (aArrayOfArray, myMap);
+  std::atomic<bool> aStopped (false);
+  BRepCheck_ParallelAnalyzer aParallelAnalyzer (aArrayOfArray, myMap, &theRange, &aStopped);
   OSD_Parallel::For (0, aArrayOfArray.Size(), aParallelAnalyzer, !myIsParallel);
+  if (aStopped.load() || theRange.UserBreak())
+  {
+    myIsStopped = Standard_True;
+  }
 }
 
 //=======================================================================
@@ -460,6 +521,11 @@ void BRepCheck_Analyzer::Perform()
 
 Standard_Boolean BRepCheck_Analyzer::IsValid(const TopoDS_Shape& S) const
 {
+  if (myIsStopped)
+  {
+    // a check stopped on a user break has not seen every sub-shape
+    return Standard_False;
+  }
   if (!myMap.FindFromKey (S).IsNull())
   {
     BRepCheck_ListIteratorOfListOfStatus itl;
