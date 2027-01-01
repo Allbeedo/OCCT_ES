@@ -15,6 +15,7 @@
 #include <BndLib_Add2dCurve.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <TopExp.hxx>
 #include <BRepTools.hxx>
 #include <Geom2d_BSplineCurve.hxx>
 #include <Geom2d_Curve.hxx>
@@ -1643,6 +1644,22 @@ Standard_Boolean ShapeFix_IntersectionTool::FixIntersectingWires
                 Standard_Boolean IsModified2 = Standard_False;
                 TopoDS_Vertex NewV;
                 BRep_Builder B;
+                // EngineeringStudio (native/occt-patches/0026): what the cuts below may change — both edges' 3D ranges, their ranges on the
+                // face and their vertices' tolerances — kept to tell whether going back to this pair would ask anything new.
+                Standard_Real aSf26[12];
+                const auto aSf26Read = [&](Standard_Real* v) {
+                  const TopoDS_Edge* aE[2] = {&edge1, &edge2};
+                  for (int k = 0; k < 2; ++k)
+                  {
+                    BRep_Tool::Range(*aE[k], v[6 * k], v[6 * k + 1]);
+                    BRep_Tool::Range(*aE[k], face, v[6 * k + 2], v[6 * k + 3]);
+                    TopoDS_Vertex aV1, aV2;
+                    TopExp::Vertices(*aE[k], aV1, aV2);
+                    v[6 * k + 4] = aV1.IsNull() ? -1.0 : BRep_Tool::Tolerance(aV1);
+                    v[6 * k + 5] = aV2.IsNull() ? -1.0 : BRep_Tool::Tolerance(aV2);
+                  }
+                };
+                aSf26Read(aSf26);
                 Standard_Real newtol=0.0;
                 IntRes2d_IntersectionPoint IPF = IS.FirstPoint();
                 Standard_Real p11 = IPF.ParamOnFirst();
@@ -1771,6 +1788,30 @@ Standard_Boolean ShapeFix_IntersectionTool::FixIntersectingWires
                       sfNow(), (long)getpid(), sfTid(), aSfCall, aSfRepeats, aSfSame, n1, n2, num1, num2, sewd1->NbEdges(), sewd2->NbEdges(), NbModif,
                       (int)IsModified1, (int)IsModified2, a1, b1, p11, p12, a2, b2, p21, p22, tolint, sfNow() - aSfStart);
                     std::fflush(f);
+                  }
+                  // EngineeringStudio (native/occt-patches/0026): the pair is intersected again only when a cut changed something it reads.
+                  // A "cut" that changed no range and no vertex tolerance (CutEdge says it cut a trimmed pcurve that is not a line, but
+                  // leaves it as it was) would give the same overlap and the same cut for ever: the pair is left as OCCT leaves one it could
+                  // not cut, and the loop goes on to the next pair.
+                  {
+                    Standard_Real aSf26Now[12];
+                    aSf26Read(aSf26Now);
+                    bool aSf26Changed = false;
+                    for (int k = 0; k < 12; ++k) if (aSf26Now[k] != aSf26[k]) aSf26Changed = true;
+                    if (!aSf26Changed)
+                    {
+                      if (FILE* f = sfLog())
+                      {
+                        std::fprintf(f, "%.3f pid %ld tid %ld FixIntersectingWires call %ld: 0026: wires %d,%d edges %d,%d said cut (modified %d,%d) but no range and no vertex tolerance changed "
+                          "(edge1 [%.17g, %.17g] on the face [%.17g, %.17g], edge2 [%.17g, %.17g] on the face [%.17g, %.17g]; overlap [%.17g, %.17g] / [%.17g, %.17g]) — NOT intersected again, the next pair\n",
+                          sfNow(), (long)getpid(), sfTid(), aSfCall, n1, n2, num1, num2, (int)IsModified1, (int)IsModified2, aSf26[0], aSf26[1], aSf26[2], aSf26[3],
+                          aSf26[6], aSf26[7], aSf26[8], aSf26[9], p11, p12, p21, p22);
+                        std::fflush(f);
+                      }
+                      IsModified1 = Standard_False;
+                      IsModified2 = Standard_False;
+                      continue;
+                    }
                   }
                   //necessary to make intersect with the same pair of the edges once again with modified ranges
                   num2--;
