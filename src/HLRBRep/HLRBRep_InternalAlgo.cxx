@@ -92,8 +92,31 @@ HLRAlgo_Projector & HLRBRep_InternalAlgo::Projector ()
 //purpose  : 
 //=======================================================================
 
+// The range of the Update or Hide this thread is in, for the curve intersections deep inside them
+// (HLRBRep_TheIntPCurvePCurveOfCInter, through IsStopping): one Perform of two long edges can run for
+// seconds without coming back to the loops above. NULL outside them.
+static thread_local const Message_ProgressRange* HLRBRep_StoppingRange = NULL;
+
+namespace
+{
+  // Sets the thread's range for one Update or Hide, and puts back the one before it however it ends.
+  struct HLRBRep_RangeOnThread
+  {
+    explicit HLRBRep_RangeOnThread (const Message_ProgressRange* theRange)
+    : myBefore (HLRBRep_StoppingRange) { HLRBRep_StoppingRange = theRange; }
+    ~HLRBRep_RangeOnThread () { HLRBRep_StoppingRange = myBefore; }
+    const Message_ProgressRange* myBefore;
+  };
+}
+
+Standard_Boolean HLRBRep_InternalAlgo::IsStopping ()
+{
+  return HLRBRep_StoppingRange != NULL && HLRBRep_StoppingRange->UserBreak();
+}
+
 void HLRBRep_InternalAlgo::Update (const Message_ProgressRange& theRange)
 {
+  HLRBRep_RangeOnThread aOnThread (&theRange);
   myRange = &theRange;
   Update();
   myRange = NULL;
@@ -585,6 +608,7 @@ void HLRBRep_InternalAlgo::PartialHide ()
 
 void HLRBRep_InternalAlgo::Hide (const Message_ProgressRange& theRange)
 {
+  HLRBRep_RangeOnThread aOnThread (&theRange);
   myRange = &theRange;
   Hide();
   myRange = NULL;

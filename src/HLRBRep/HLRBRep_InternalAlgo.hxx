@@ -118,6 +118,10 @@ public:
   //! hide all the DataStructure, stopping when <theRange> is broken (its UserBreak):
   //! the edges are then hidden only in part, and the caller is to drop the result.
   Standard_EXPORT void Hide (const Message_ProgressRange& theRange);
+
+  //! true while this thread is in an Update or Hide given a range, and that range is broken:
+  //! the curve intersections inside them stop on it too.
+  Standard_EXPORT static Standard_Boolean IsStopping();
   
   //! hide the Shape <S> by itself.
   Standard_EXPORT void Hide (const Standard_Integer I);
