@@ -23,7 +23,7 @@ const char* const THE_NAMES[10] = {
   "", "same edge or on the face", "nearest place of two edges", "tolerance of edges lying together", "where an edge leaves a face", "curve inside the face's limits",
   "closed section circle on both faces", "point inside a face", "moved off a border", "edges narrowed down to their meeting"};
 
-thread_local IntTools_ReadingRules::Value tValue = {0., 0};
+thread_local IntTools_ReadingRules::Value tValue = {0., 0, {0., 0}};
 
 double now() { return std::chrono::duration<double> (std::chrono::system_clock::now().time_since_epoch()).count(); }
 int    tid() { return (int)(std::hash<std::thread::id>{} (std::this_thread::get_id()) % 100000); }
@@ -76,10 +76,23 @@ extern "C" void IntTools_SetReadingRules (double thePrecisionMm, int theMode)
   if (wasOn && tValue.Mode == 0) sayTotals();
 }
 
-IntTools_ReadingRules::Value IntTools_ReadingRules::Current() { return tValue; }
+IntTools_ReadingRules::Value IntTools_ReadingRules::Current()
+{
+  Value aValue = tValue;
+  aValue.Solid = BRepClass3d_ReadingRules::Current();
+  return aValue;
+}
 
-IntTools_ReadingRules::Here::Here (const Value& theValue) : myBefore (tValue) { tValue = theValue; }
-IntTools_ReadingRules::Here::~Here() { tValue = myBefore; }
+IntTools_ReadingRules::Here::Here (const Value& theValue) : myBefore (Current())
+{
+  tValue = theValue;
+  BRepClass3d_ReadingRules::Set (theValue.Solid);
+}
+IntTools_ReadingRules::Here::~Here()
+{
+  tValue = myBefore;
+  BRepClass3d_ReadingRules::Set (myBefore.Solid);
+}
 
 int IntTools_ReadingRules::Way (int theRule) { return tValue.Mode == 0 || leftOut (theRule) ? (int)Off : tValue.Mode; }
 

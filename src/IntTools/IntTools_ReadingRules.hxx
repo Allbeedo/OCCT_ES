@@ -6,6 +6,7 @@
 
 #include <Adaptor2d_Curve2d.hxx>
 #include <Adaptor3d_Curve.hxx>
+#include <BRepClass3d_ReadingRules.hxx>
 #include <Standard_Macro.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
@@ -25,6 +26,7 @@ public:
   {
     double P;
     int    Mode;
+    BRepClass3d_ReadingRules::Value Solid;   //!< 0039: the conditions of the libraries below, taken over with these
   };
 
   //! What the calling thread builds by.

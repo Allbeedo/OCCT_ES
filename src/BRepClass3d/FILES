@@ -15,3 +15,5 @@ BRepClass3d_SolidExplorer.cxx
 BRepClass3d_SolidExplorer.hxx
 BRepClass3d_SolidPassiveClassifier.hxx
 BRepClass3d_SolidPassiveClassifier_0.cxx
+BRepClass3d_ReadingRules.hxx
+BRepClass3d_ReadingRules.cxx
