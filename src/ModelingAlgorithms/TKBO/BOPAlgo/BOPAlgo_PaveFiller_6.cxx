@@ -786,7 +786,8 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
       {
         BOPTools_AlgoTools::MakeNewVertex(aP, aTolFF, aV);
         //
-        aCPB.SetIndexInterf(i);
+        aCPB.SetIndexInterf(aCurInd); // the interference treated, as for the curves below: i runs
+                                      // past the list on a recheck
         aCPB.SetIndex(j);
         aMSCPB.Add(aV, aCPB);
       }
