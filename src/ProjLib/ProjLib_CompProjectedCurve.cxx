@@ -39,6 +39,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <sys/syscall.h>
+#include <unistd.h>
 namespace
 {
   FILE* projLog()
@@ -49,6 +51,8 @@ namespace
   double projNow() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
   bool projWorth(long n) { return n <= 300 || n % 100000 == 0; }
   long projInits = 0;
+  // 0024: the thread's id in the exact-bound lines, to tie them to the shim's rounding log (its "tid")
+  long projTid() { return (long)syscall(SYS_gettid); }
 }
 #include <ProjLib_HCompProjectedCurve.hxx>
 #include <ProjLib_PrjResolve.hxx>
@@ -466,17 +470,40 @@ static Standard_Boolean ExactBound(gp_Pnt& Sol,
   t2 = Max (Sol.X (), NotSol);
 
   Standard_Boolean isDone = Standard_False;
+  // EngineeringStudio DEBUG (native/occt-patches/0024): with ES_DBG_PROJ, the search's start, each boundary tried (before and after the
+  // resolve, with its time) and its end. Nothing it logs changes what is computed.
+  const double aEbStart = projNow();
+  int aEbTry = 0;
+  if (FILE* f = projLog())
+  {
+    std::fprintf(f, "%.3f tid %ld ExactBound starts: Sol t %.17g u %.17g v %.17g, NotSol %.17g, |Sol-NotSol| %.6g, Tol %.6g, TolU %.3g TolV %.3g, dU/dt %.6g dV/dt %.6g, t1 %.17g t2 %.17g, boundaries %d\n",
+      aEbStart, projTid(), Sol.X(), Sol.Y(), Sol.Z(), NotSol, std::fabs(Sol.X() - NotSol), Tol, TolU, TolV, D2d.X(), D2d.Y(), t1, t2, Seq.Length());
+    std::fflush(f);
+  }
   while (!Seq.IsEmpty ())
   {
     gp_Pnt P;
     P = Seq.Last ();
     Seq.Remove (Seq.Length ());
+    ++aEbTry;
+    const double aEbTryStart = projNow();
+    if (FILE* f = projLog())
+    {
+      std::fprintf(f, "%.3f tid %ld ExactBound try %d: boundary %s = %.17g (distance %.6g), resolve starts\n",
+        aEbTryStart, projTid(), aEbTry, Standard_Integer (P.Z ()) == 2 ? "U" : "V", P.X(), P.Y());
+      std::fflush(f);
+    }
     ProjLib_PrjResolve aPrjPS (*Curve, *Surface, Standard_Integer (P.Z ()));
     if (Standard_Integer (P.Z ()) == 2)
     {
       aPrjPS.Perform (t, P.X (), V0, gp_Pnt2d (Tol, TolV),
         gp_Pnt2d (t1, Surface->FirstVParameter ()),
         gp_Pnt2d (t2, Surface->LastVParameter ()), FuncTol);
+      if (FILE* f = projLog())
+      {
+        std::fprintf(f, "%.3f tid %ld ExactBound try %d: resolve %s in %.3f s\n", projNow(), projTid(), aEbTry, aPrjPS.IsDone () ? "done" : "not done", projNow() - aEbTryStart);
+        std::fflush(f);
+      }
       if (!aPrjPS.IsDone ()) continue;
       POnS = aPrjPS.Solution ();
       Sol = gp_Pnt (POnS.X (), P.X (), POnS.Y ());
@@ -488,6 +515,11 @@ static Standard_Boolean ExactBound(gp_Pnt& Sol,
       aPrjPS.Perform (t, U0, P.X (), gp_Pnt2d (Tol, TolU),
         gp_Pnt2d (t1, Surface->FirstUParameter ()),
         gp_Pnt2d (t2, Surface->LastUParameter ()), FuncTol);
+      if (FILE* f = projLog())
+      {
+        std::fprintf(f, "%.3f tid %ld ExactBound try %d: resolve %s in %.3f s\n", projNow(), projTid(), aEbTry, aPrjPS.IsDone () ? "done" : "not done", projNow() - aEbTryStart);
+        std::fflush(f);
+      }
       if (!aPrjPS.IsDone ()) continue;
       POnS = aPrjPS.Solution ();
       Sol = gp_Pnt (POnS.X (), POnS.Y (), P.X ());
@@ -496,6 +528,11 @@ static Standard_Boolean ExactBound(gp_Pnt& Sol,
     }
   }
 
+  if (FILE* f = projLog())
+  {
+    std::fprintf(f, "%.3f tid %ld ExactBound ends: %s after %d tr%s, %.3f s, Sol t %.17g\n", projNow(), projTid(), isDone ? "found" : "not found", aEbTry, aEbTry == 1 ? "y" : "ies", projNow() - aEbStart, Sol.X());
+    std::fflush(f);
+  }
   return isDone;
 }
 
@@ -523,9 +560,24 @@ static void DichExactBound(gp_Pnt& Sol,
   ProjLib_PrjResolve aPrjPS (*Curve, *Surface, 1);
 
   Standard_Real aNotSol = NotSol;
+  // EngineeringStudio DEBUG (native/occt-patches/0024): with ES_DBG_PROJ, the bisection's start, its rounds (each of the first 300, then
+  // every 100 000th: both ends, their gap, the midpoint and whether it equals an end, the resolve's answer) and its end. Nothing it logs
+  // changes what is computed.
+  const double aDiStart = projNow();
+  long aDiRound = 0, aDiDone = 0, aDiAtEnd = 0;
+  if (FILE* f = projLog())
+  {
+    std::fprintf(f, "%.3f tid %ld DichExactBound starts: Sol t %.17g u %.17g v %.17g, NotSol %.17g, gap %.6g, Tol %.6g, TolU %.3g TolV %.3g, double spacing at Sol %.6g\n",
+      aDiStart, projTid(), Sol.X(), U0, V0, NotSol, std::fabs(Sol.X() - NotSol), Tol, TolU, TolV, std::nextafter(std::fabs(Sol.X()), HUGE_VAL) - std::fabs(Sol.X()));
+    std::fflush(f);
+  }
   while (fabs(Sol.X() - aNotSol) > Tol) 
   {
     t = (Sol.X() + aNotSol)/2;
+    ++aDiRound;
+    const Standard_Real aDiSolWas = Sol.X(), aDiNotWas = aNotSol;
+    const Standard_Boolean aDiMidAtEnd = (t == aDiSolWas || t == aDiNotWas);
+    if (aDiMidAtEnd) ++aDiAtEnd;
     aPrjPS.Perform(t, U0, V0, gp_Pnt2d(TolU, TolV), 
       gp_Pnt2d(Surface->FirstUParameter(),Surface->FirstVParameter()), 
       gp_Pnt2d(Surface->LastUParameter(),Surface->LastVParameter()), 
@@ -533,12 +585,27 @@ static void DichExactBound(gp_Pnt& Sol,
 
     if (aPrjPS.IsDone()) 
     {
+      ++aDiDone;
       POnS = aPrjPS.Solution();
       Sol = gp_Pnt(t, POnS.X(), POnS.Y());
       U0=Sol.Y();
       V0=Sol.Z();
     }
     else aNotSol = t; 
+    if (FILE* f = projLog()) if (projWorth(aDiRound))
+    {
+      std::fprintf(f, "%.3f tid %ld DichExactBound round %ld: Sol %.17g, NotSol %.17g, gap %.6g (Tol %.6g), midpoint %.17g%s, resolve %s; then gap %.6g\n",
+        projNow(), projTid(), aDiRound, aDiSolWas, aDiNotWas, std::fabs(aDiSolWas - aDiNotWas), Tol, t,
+        aDiMidAtEnd ? (t == aDiSolWas ? " = Sol (no progress possible)" : " = NotSol (no progress possible)") : "",
+        aPrjPS.IsDone() ? "done" : "not done", std::fabs(Sol.X() - aNotSol));
+      std::fflush(f);
+    }
+  }
+  if (FILE* f = projLog())
+  {
+    std::fprintf(f, "%.3f tid %ld DichExactBound ends: %ld round(s), %ld done, %ld with the midpoint at an end, %.3f s, Sol t %.17g, gap %.6g\n",
+      projNow(), projTid(), aDiRound, aDiDone, aDiAtEnd, projNow() - aDiStart, Sol.X(), std::fabs(Sol.X() - aNotSol));
+    std::fflush(f);
   }
 #ifdef OCCT_DEBUG_CHRONO
   ResultChron(chr_dicho_bound,t_dicho_bound);
