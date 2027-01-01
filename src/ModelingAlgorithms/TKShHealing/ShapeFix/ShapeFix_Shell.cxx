@@ -48,6 +48,7 @@
 #include <NCollection_Sequence.hxx>
 
 #include <stack>
+#include <vector>
 #include <algorithm>
 
 IMPLEMENT_STANDARD_RTTIEXT(ShapeFix_Shell, ShapeFix_Root)
@@ -228,6 +229,7 @@ static NCollection_List<NCollection_Sequence<TopoDS_Shape>> GetConnectedFaceGrou
 
     // Start new connected group
     NCollection_Sequence<TopoDS_Shape> aConnectedGroup;
+    std::vector<int>                   aGroupIndices;
 
     // DFS traversal using STL stack with NCollection_Allocator
     using StackAllocator = NCollection_Allocator<TopoDS_Face>;
@@ -239,7 +241,7 @@ static NCollection_List<NCollection_Sequence<TopoDS_Shape>> GetConnectedFaceGrou
     {
       const TopoDS_Face aCurrentFace = aStack.top();
       aStack.pop();
-      aConnectedGroup.Append(aCurrentFace);
+      aGroupIndices.push_back(theFaceEdges.FindIndex(aCurrentFace));
 
       // Find connected faces through shared edges
       auto aFaceEdgesIter = theFaceEdges.Seek(aCurrentFace);
@@ -270,6 +272,14 @@ static NCollection_List<NCollection_Sequence<TopoDS_Shape>> GetConnectedFaceGrou
           }
         }
       }
+    }
+
+    // The faces of a group keep the order they came in: the walk only finds which are connected, and its
+    // own order would renumber the faces of every shell built from them.
+    std::sort(aGroupIndices.begin(), aGroupIndices.end());
+    for (const int anIndex : aGroupIndices)
+    {
+      aConnectedGroup.Append(theFaceEdges.FindKey(anIndex));
     }
 
     // Insert in sorted order (largest groups first)
