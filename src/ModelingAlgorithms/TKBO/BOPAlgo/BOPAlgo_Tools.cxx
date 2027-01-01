@@ -1,3 +1,5 @@
+#include <vector>
+#include <algorithm>
 // Created by: Peter KURNEV
 // Copyright (c) 1999-2014 OPEN CASCADE SAS
 //
@@ -1097,16 +1099,62 @@ public:
       double aD2 = aP1.SquareDistance(aP2);
       if (aD2 < aTolSum2)
       {
-        myPairs.EmplaceAppend(anID1, anID2);
+        Join(anID1, anID2);
         return true;
       }
     }
     return false;
   }
 
+  //! Prepares the groups for theNbV vertices (1-based ids).
+  void SetNbVertices(const int theNbV)
+  {
+    myParent.assign(theNbV + 1, 0);
+    for (int i = 0; i <= theNbV; ++i)
+      myParent[i] = i;
+    myFirstSeen.clear();
+  }
+
+  //! The group (root) of theID.
+  int Find(int theID)
+  {
+    while (myParent[theID] != theID)
+    {
+      myParent[theID] = myParent[myParent[theID]];
+      theID           = myParent[theID];
+    }
+    return theID;
+  }
+
+  //! The vertices in the order the accepted pairs first named them (the order of the map of pairs
+  //! this replaces).
+  const std::vector<int>& FirstSeen() const { return myFirstSeen; }
+
 protected:
+  //! Joins the groups of two vertices that interfere, keeping memory linear in the number of
+  //! vertices: a cluster of k coincident vertices used to keep k*(k-1)/2 pairs.
+  void Join(const int theID1, const int theID2)
+  {
+    for (int anID : {theID1, theID2})
+    {
+      if (mySeen.size() <= static_cast<size_t>(anID))
+        mySeen.resize(myParent.size(), false);
+      if (!mySeen[anID])
+      {
+        mySeen[anID] = true;
+        myFirstSeen.push_back(anID);
+      }
+    }
+    const int aR1 = Find(theID1), aR2 = Find(theID2);
+    if (aR1 != aR2)
+      myParent[std::max(aR1, aR2)] = std::min(aR1, aR2);
+  }
+
   const NCollection_IndexedDataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>* myVertices;
   double                                                                           myFuzzyValue;
+  std::vector<int>                                                                 myParent;
+  std::vector<bool>                                                                mySeen;
+  std::vector<int>                                                                 myFirstSeen;
 };
 
 //
@@ -1162,41 +1210,32 @@ void BOPAlgo_Tools::IntersectVertices(
   aPairSelector.SetSame(true);
   aPairSelector.SetMapOfVerticesTolerances(theVertices);
   aPairSelector.SetFuzzyValue(theFuzzyValue);
+  aPairSelector.SetNbVertices(aNbV);
   aPairSelector.Select();
 
-  // Treat the selected pairs
-  const NCollection_LinearVector<BOPTools_BoxPairSelector::PairIDs>& aPairs = aPairSelector.Pairs();
-  const int aNbPairs = static_cast<int>(aPairs.Size());
-
-  // Collect interfering pairs
-  occ::handle<NCollection_IncAllocator>                  anAlloc = new NCollection_IncAllocator;
-  NCollection_IndexedDataMap<int, NCollection_List<int>> aMILI(1, anAlloc);
-
-  for (int iPair = 0; iPair < aNbPairs; ++iPair)
+  // The chains: one per group of interfering vertices, in the order its first vertex was first
+  // named by a pair, each listing its vertices in that order.
+  const std::vector<int>&                      aSeen = aPairSelector.FirstSeen();
+  std::vector<int>                             aChainOf(aNbV + 1, -1);
+  std::vector<NCollection_List<TopoDS_Shape>*> aChains;
+  for (const int anID : aSeen)
   {
-    const BOPTools_BoxPairSelector::PairIDs& aPair = aPairs[iPair];
-    BOPAlgo_Tools::FillMap(aPair.ID1, aPair.ID2, aMILI, anAlloc);
-  }
-
-  NCollection_List<NCollection_List<int>> aBlocks(anAlloc);
-  BOPAlgo_Tools::MakeBlocks(aMILI, aBlocks, anAlloc);
-
-  NCollection_List<NCollection_List<int>>::Iterator itLI(aBlocks);
-  for (; itLI.More(); itLI.Next())
-  {
-    const NCollection_List<int>&    aLI    = itLI.Value();
-    NCollection_List<TopoDS_Shape>& aChain = theChains.Append(NCollection_List<TopoDS_Shape>());
-
-    for (NCollection_List<int>::Iterator itI(aLI); itI.More(); itI.Next())
+    const int aRoot = aPairSelector.Find(anID);
+    if (aChainOf[aRoot] < 0)
     {
-      aChain.Append(theVertices.FindKey(itI.Value()));
+      aChainOf[aRoot] = static_cast<int>(aChains.size());
+      aChains.push_back(&theChains.Append(NCollection_List<TopoDS_Shape>()));
     }
+    aChains[aChainOf[aRoot]]->Append(theVertices.FindKey(anID));
   }
+  std::vector<bool> anInChain(aNbV + 1, false);
+  for (const int anID : aSeen)
+    anInChain[anID] = true;
 
   // Add not interfered vertices as a chain of 1 element
   for (int i = 1; i <= aNbV; ++i)
   {
-    if (!aMILI.Contains(i))
+    if (!anInChain[i])
     {
       NCollection_List<TopoDS_Shape>& aChain = theChains.Append(NCollection_List<TopoDS_Shape>());
       aChain.Append(theVertices.FindKey(i));
