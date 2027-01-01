@@ -56,6 +56,8 @@
 #include <IntTools_ReadingRules.hxx>
 #include <map>
 #include <vector>
+#include <BRepClass3d_CutRules.hxx>
+#include <GeomAbs_Shape.hxx>
 
 static Standard_Boolean SetEmptyResultRange(const Standard_Real      theParameter, 
                                             IntTools_MarkedRangeSet& theMarkedRange);
@@ -92,6 +94,30 @@ static void MergeSolutions(const IntTools_ListOfCurveRangeSample& theListCurveRa
                            const IntTools_ListOfSurfaceRangeSample& theListSurfaceRange,
                            IntTools_ListOfCurveRangeSample& theListCurveRangeSort,
                            IntTools_ListOfSurfaceRangeSample& theListSurfaceRangeSort);
+
+// EngineeringStudio 0048 C7 (the owner's condition, 2027-01-01): an edge and a free face are cut into ever finer pieces to find where they meet, until - for OCCT - there
+// would be more than 1000. Here: until a piece is no longer than max (P, d), d the distance between the two neighbouring knots the piece lies between - within them the
+// edge or face is one smooth formula, and cutting finer tells nothing new. An edge without knots (a line, a circle) goes by P alone. WHY IT ENDS: P is never 0 here and
+// every step makes the pieces a third as long; OCCT's own smallest size stays as well.
+struct CutSizes48
+{
+  std::vector<Standard_Real> KnotsC, KnotsU, KnotsV;
+  Standard_Real C1, C2, U1, U2, V1, V2, PC, PU, PV;
+  // whether a piece from a to b is long enough to be cut again
+  static bool IsLong (const std::vector<Standard_Real>& theKnots, Standard_Real theP, Standard_Real a, Standard_Real b)
+  {
+    Standard_Real d = 0.;
+    if (theKnots.size() > 2)
+    {
+      const Standard_Real m = 0.5 * (a + b);
+      for (size_t i = 0; i + 1 < theKnots.size(); ++i)
+        if (m >= theKnots[i] && m <= theKnots[i + 1]) d = Max (d, theKnots[i + 1] - theKnots[i]);
+    }
+    return b - a > Max (theP, d);
+  }
+};
+static thread_local const CutSizes48* THE_SIZES_48 = nullptr;
+static thread_local long long         THE_PIECES_48 = 0;
 
 static void CheckSampling(const IntTools_CurveRangeSample& theCurveRange,
                           const IntTools_SurfaceRangeSample& theSurfaceRange,
@@ -365,7 +391,92 @@ void IntTools_BeanFaceIntersector::Perform()
                             (mySurface.UDegree() > 2 || mySurface.VDegree() > 2) &&
                             (mySurface.NbUKnots() > 2 && mySurface.NbVKnots() > 2)));
 
-  Standard_Boolean isLocalized = bLocalize && ComputeLocalized();
+  // 0048 C7: see CutSizes48
+  const int aWay48 = bLocalize ? BRepClass3d_CutRules::Way (BRepClass3d_CutRules::Finer) : (int)BRepClass3d_CutRules::Off;
+  Standard_Boolean isLocalized = Standard_False;
+  if (aWay48 == BRepClass3d_CutRules::Off)
+    isLocalized = bLocalize && ComputeLocalized();
+  else
+  {
+    BRepClass3d_CutRules::Record aRecord48 (BRepClass3d_CutRules::Finer);
+    const Standard_Real          P = BRepClass3d_CutRules::P();
+    CutSizes48                   aSizes;
+    const auto knots = [] (const TColStd_Array1OfReal& theAll, Standard_Real a, Standard_Real b)
+    {
+      std::vector<Standard_Real> aList (1, a);
+      for (Standard_Integer i = theAll.Lower(); i <= theAll.Upper(); ++i) if (theAll (i) > aList.back() && theAll (i) < b) aList.push_back (theAll (i));
+      aList.push_back (b);
+      return aList;
+    };
+    aSizes.C1 = myFirstParameter; aSizes.C2 = myLastParameter;
+    aSizes.U1 = myUMinParameter;  aSizes.U2 = myUMaxParameter;
+    aSizes.V1 = myVMinParameter;  aSizes.V2 = myVMaxParameter;
+    aSizes.PC = myCurve.Resolution (P);
+    aSizes.PU = mySurface.UResolution (P);
+    aSizes.PV = mySurface.VResolution (P);
+    {
+      TColStd_Array1OfReal c (1, myCurve.NbIntervals (GeomAbs_CN) + 1), u (1, mySurface.NbUIntervals (GeomAbs_CN) + 1), v (1, mySurface.NbVIntervals (GeomAbs_CN) + 1);
+      myCurve.Intervals (c, GeomAbs_CN);
+      mySurface.UIntervals (u, GeomAbs_CN);
+      mySurface.VIntervals (v, GeomAbs_CN);
+      aSizes.KnotsC = knots (c, aSizes.C1, aSizes.C2);
+      aSizes.KnotsU = knots (u, aSizes.U1, aSizes.U2);
+      aSizes.KnotsV = knots (v, aSizes.V1, aSizes.V2);
+    }
+    const IntTools_MarkedRangeSet aFresh (myRangeManager);
+    struct Within   // put back whatever happens
+    {
+      const CutSizes48* Before;
+      explicit Within (const CutSizes48* s) : Before (THE_SIZES_48) { THE_SIZES_48 = s; THE_PIECES_48 = 0; }
+      ~Within() { THE_SIZES_48 = Before; }
+    };
+    {
+      const Within aWithin (&aSizes);
+      isLocalized = ComputeLocalized();
+      aRecord48.NewLooks = THE_PIECES_48;
+    }
+    aRecord48.NewDone();
+    const auto found = [] (const IntTools_MarkedRangeSet& theSet)
+    {
+      std::vector<std::pair<Standard_Real, Standard_Real>> aList;
+      for (Standard_Integer i = 1; i <= theSet.Length(); ++i)
+      {
+        if (theSet.Flag (i) != 2) continue;
+        const IntTools_Range r = theSet.Range (i);
+        if (!aList.empty() && r.First() - aList.back().second <= Precision::PConfusion()) aList.back().second = r.Last();
+        else aList.push_back (std::make_pair (r.First(), r.Last()));
+      }
+      return aList;
+    };
+    if (BRepClass3d_CutRules::OldToo (aWay48))
+    {
+      const IntTools_MarkedRangeSet aNew (myRangeManager);
+      const Standard_Boolean        isNewLocalized = isLocalized;
+      myRangeManager = aFresh;
+      {
+        const Within aWithin (nullptr);
+        isLocalized = ComputeLocalized();
+        aRecord48.OldLooks = THE_PIECES_48;
+      }
+      aRecord48.OldDone();
+      const auto aNewOnes = found (aNew), anOldOnes = found (myRangeManager);
+      bool          isSame = isNewLocalized == isLocalized && aNewOnes.size() == anOldOnes.size();
+      Standard_Real aFarthest = 0.;
+      for (size_t i = 0; isSame && i < aNewOnes.size(); ++i)
+        aFarthest = Max (aFarthest, Max (Abs (aNewOnes[i].first - anOldOnes[i].first), Abs (aNewOnes[i].second - anOldOnes[i].second)));
+      isSame = isSame && aFarthest <= myCurveResolution;   // within what joins the edge and the face
+      const gp_Pnt p = myCurve.Value (0.5 * (myFirstParameter + myLastParameter));
+      aRecord48.Say (isSame, "edge round (%.4f, %.4f, %.4f) of %d knot stretch(es) and a face of %d x %d: %d meeting(s) (before: %d), ends apart by %.3g of %.3g; told %d (before: %d)",
+                     p.X(), p.Y(), p.Z(), (int)aSizes.KnotsC.size() - 1, (int)aSizes.KnotsU.size() - 1, (int)aSizes.KnotsV.size() - 1, (int)aNewOnes.size(), (int)anOldOnes.size(),
+                     aFarthest, myCurveResolution, (int)isNewLocalized, (int)isLocalized);
+      if (BRepClass3d_CutRules::UsesNew (aWay48))
+      {
+        myRangeManager = aNew;
+        isLocalized    = isNewLocalized;
+      }
+    }
+    else aRecord48.Say (true, "%d meeting(s)", (int)found (myRangeManager).size());
+  }
 
   // Perform real intersection
   if (!isLocalized)
@@ -2531,6 +2642,20 @@ static void CheckSampling(const IntTools_CurveRangeSample& theCurveRange,
   bAllowSamplingC = Standard_True;
   bAllowSamplingU = Standard_True;
   bAllowSamplingV = Standard_True;
+  ++THE_PIECES_48;
+  if (const CutSizes48* const s = THE_SIZES_48)   // 0048 C7
+  {
+    const IntTools_Range c = theCurveRange.GetRange (s->C1, s->C2, theCurveData.GetNbSample());
+    const IntTools_Range u = theSurfaceRange.GetRangeU (s->U1, s->U2, theSurfaceData.GetNbSampleU());
+    const IntTools_Range v = theSurfaceRange.GetRangeV (s->V1, s->V2, theSurfaceData.GetNbSampleV());
+    bAllowSamplingC = CutSizes48::IsLong (s->KnotsC, s->PC, c.First(), c.Last())
+                      && DiffC / (Standard_Real)(theCurveRange.GetDepth() == 0 ? 1 : theCurveData.GetNbSample()) >= theCurveData.GetMinRange();
+    bAllowSamplingU = CutSizes48::IsLong (s->KnotsU, s->PU, u.First(), u.Last())
+                      && DiffU / (Standard_Real)(theSurfaceRange.GetDepthU() == 0 ? 1 : theSurfaceData.GetNbSampleU()) >= theSurfaceData.GetMinRangeU();
+    bAllowSamplingV = CutSizes48::IsLong (s->KnotsV, s->PV, v.First(), v.Last())
+                      && DiffV / (Standard_Real)(theSurfaceRange.GetDepthV() == 0 ? 1 : theSurfaceData.GetNbSampleV()) >= theSurfaceData.GetMinRangeV();
+    return;
+  }
 
   Standard_Integer aSamplesNb = theCurveRange.GetDepth() == 0 ? 1 : theCurveData.GetNbSample();
 

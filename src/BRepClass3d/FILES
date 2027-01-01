@@ -17,3 +17,5 @@ BRepClass3d_SolidPassiveClassifier.hxx
 BRepClass3d_SolidPassiveClassifier_0.cxx
 BRepClass3d_ReadingRules.hxx
 BRepClass3d_ReadingRules.cxx
+BRepClass3d_CutRules.hxx
+BRepClass3d_CutRules.cxx

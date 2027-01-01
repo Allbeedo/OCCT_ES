@@ -31,6 +31,7 @@
 #include <gp_Vec.hxx>
 #include <gp_Vec2d.hxx>
 #include <IntTools_Context.hxx>
+#include <IntTools_ReadingRules.hxx>
 #include <IntTools_Tools.hxx>
 #include <Precision.hxx>
 #include <ProjLib_ProjectedCurve.hxx>
@@ -600,9 +601,49 @@ void BOPTools_AlgoTools2D::MakePCurveOnFace
     aProjCurv.SetMaxSegments(aMaxSegments);
     aProjCurv.SetBndPnt(aBndPnt);
     aProjCurv.SetMaxDist(aMaxDist);
+    // EngineeringStudio 0048 C5 (the owner's condition, 2027-01-01): not 100 pieces at most but as many as the curve itself asks: each straight within the tolerance asked
+    // for. WHY IT ENDS: halved only where not straight, and a piece shorter than the tolerance cannot leave its straight line by more.
+    const int                    aWay48 = aMaxSegments > 0 ? BRepClass3d_CutRules::Way (BRepClass3d_CutRules::CurveOnFace) : (int)BRepClass3d_CutRules::Off;
+    BRepClass3d_CutRules::Record aRecord48 (BRepClass3d_CutRules::CurveOnFace);
+    if (aWay48 == BRepClass3d_CutRules::Off)
+    {
     aProjCurv.Perform(aBAHC);
     ProjLib::MakePCurveOfType(aProjCurv, aC2D);
     aTolR=aProjCurv.GetTolerance();
+    }
+    else
+    {
+      std::vector<double> aCuts;
+      int                 aLooks = 0;
+      IntTools_ReadingRules::Halve (IntTools_ReadingRules::PathOf (*aBAHC, aT1, aT2, aTR), nullptr, nullptr, &aCuts, aLooks);
+      const int            aPieces48 = (int)aCuts.size() - 1;
+      Handle(Geom2d_Curve) aNew48, anOld48;
+      Standard_Real        aNewTol48 = RealLast(), anOldTol48 = RealLast();
+      ProjLib_ProjectedCurve aProj48 (aProjCurv);
+      aProj48.SetMaxSegments (aPieces48);
+      aProj48.Perform (aBAHC);
+      ProjLib::MakePCurveOfType (aProj48, aNew48);
+      if (!aNew48.IsNull()) aNewTol48 = aProj48.GetTolerance();
+      aRecord48.NewLooks = aPieces48;
+      aRecord48.NewDone();
+      // a curve that is straight in space need not be so on a curved face: where the pieces do not reach the tolerance asked for, OCCT's own way is taken
+      const bool isReached = !aNew48.IsNull() && aNewTol48 <= aTR;
+      const bool isBoth    = BRepClass3d_CutRules::OldToo (aWay48) || !isReached;
+      if (isBoth)
+      {
+        aProjCurv.Perform (aBAHC);
+        ProjLib::MakePCurveOfType (aProjCurv, anOld48);
+        if (!anOld48.IsNull()) anOldTol48 = aProjCurv.GetTolerance();
+        aRecord48.OldLooks = aMaxSegments;
+        aRecord48.OldDone();
+      }
+      const bool isNewUsed = BRepClass3d_CutRules::UsesNew (aWay48) && (isReached || (!aNew48.IsNull() && aNewTol48 <= anOldTol48));
+      aRecord48.Say (!isBoth || (aNew48.IsNull() == anOld48.IsNull() && (aNewTol48 <= aTR) == (anOldTol48 <= aTR)),
+                     "%d piece(s) at most, off by %.3g (before: %d, off by %.3g), asked for %.3g, %s taken", aPieces48, aNew48.IsNull() ? -1. : aNewTol48, aMaxSegments,
+                     anOld48.IsNull() ? -1. : anOldTol48, aTR, isNewUsed ? "the condition's" : "OCCT's own");
+      aC2D  = isNewUsed ? aNew48 : anOld48;
+      aTolR = isNewUsed ? aNewTol48 : anOldTol48;
+    }
   }
   //
   if (aC2D.IsNull() && (aTR < aMaxTol || aTR < TolReached2d))

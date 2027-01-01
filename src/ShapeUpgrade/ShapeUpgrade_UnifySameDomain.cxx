@@ -14,7 +14,9 @@
 // commercial license or contractual agreement.
 
 #include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <BRepClass3d_CutRules.hxx>
 #include <BRepClass3d_ReadingRules.hxx>
+#include <TopTools_MapOfOrientedShape.hxx>
 #include <Geom2dConvert.hxx>
 #include <Geom2d_BSplineCurve.hxx>
 
@@ -3548,6 +3550,14 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(const TopoDS_Shape& theInpShape
         gp_Pnt2d CurPoint   = StartPCurve->Value(CurParam);
         
         TopoDS_Edge CurEdge = StartEdge;
+        // EngineeringStudio 0048 C1 (the owner's condition, 2027-01-01): an edge taken into this outline a second time in the same direction means the walk goes round
+        // without ever coming back to its start. WHY IT ENDS: each step takes an edge not yet taken in that direction, so no outline has more steps than twice its edges
+        // (a seam is rightly taken twice, once each way). Going round, the faces stay as they are - what OCCT does itself when it finds no next edge.
+        const int                     aWay48 = BRepClass3d_CutRules::Way (BRepClass3d_CutRules::Outline);
+        BRepClass3d_CutRules::Record  aRecord48 (BRepClass3d_CutRules::Outline);
+        TopTools_MapOfOrientedShape   aTaken48;
+        bool                          isSaid48 = false;
+        if (aWay48 != BRepClass3d_CutRules::Off) aTaken48.Add (StartEdge);
         for (;;) //loop till the end of current new wire
         {
           TopoDS_Edge NextEdge;
@@ -3703,6 +3713,20 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(const TopoDS_Shape& theInpShape
             else
               return;
           }
+          if (aWay48 != BRepClass3d_CutRules::Off)
+          {
+            ++aRecord48.NewLooks;
+            ++aRecord48.OldLooks;
+            if (!aTaken48.Add (NextEdge) && !isSaid48)
+            {
+              const gp_Pnt p = BRep_Tool::Pnt (CurVertex);
+              aRecord48.Say (false, "the outline of %d merged edge(s) left came back, after %lld step(s), to an edge it already has in the same direction, at (%.4f, %.4f, %.4f) - %s",
+                             edges.Length(), aRecord48.NewLooks, p.X(), p.Y(), p.Z(),
+                             BRepClass3d_CutRules::UsesNew (aWay48) ? "these faces stay as they are" : "gone on with, as before (the old result is the one used)");
+              if (BRepClass3d_CutRules::UsesNew (aWay48)) return;
+              isSaid48 = true;
+            }
+          }
           CurPoint = NextPoint;
           CurEdge = NextEdge;
           CurVertex = TopExp::LastVertex(CurEdge, Standard_True); //with orientation
@@ -3711,6 +3735,11 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(const TopoDS_Shape& theInpShape
           RemoveEdgeFromMap(CurEdge, VEmap);
         } //for (;;)
         
+        if (aWay48 != BRepClass3d_CutRules::Off)
+        {
+          aRecord48.NewDone();
+          aRecord48.Count (true);
+        }
         aNewWire.Closed(Standard_True);
         UsedEdges.Add(StartEdge);
         
@@ -3993,15 +4022,21 @@ void ShapeUpgrade_UnifySameDomain::UnifyEdges()
 //=======================================================================
 void ShapeUpgrade_UnifySameDomain::Build() 
 {
+  BRepClass3d_CutRules::Stages aStages48 ("merging faces");
   TopExp::MapShapesAndAncestors(myInitShape, TopAbs_EDGE, TopAbs_FACE, myEFmap);
+  aStages48.Note ("%d edge(s)", myEFmap.Extent());
+  aStages48.Done ("edges and faces");
   
   if (myUnifyFaces)
     UnifyFaces();
+  aStages48.Done ("faces merged");
   if (myUnifyEdges)
     UnifyEdges();
+  aStages48.Done ("edges merged");
 
   // Fill the history of modifications during the operation
   FillHistory();
+  aStages48.Done ("history");
 }
 
 //=======================================================================

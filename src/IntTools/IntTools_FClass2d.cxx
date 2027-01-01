@@ -19,6 +19,9 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepClass3d_CutRules.hxx>
+#include <deque>
+#include <utility>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <CSLib_Class2d.hxx>
@@ -202,16 +205,63 @@ void IntTools_FClass2d::Init(const TopoDS_Face& aFace,
         du = plbid - pfbid;
         const int NBSTEPS = 10;
         Standard_Real aPrec2 = 0.25 * Precision::Confusion() * Precision::Confusion();
+        // EngineeringStudio 0048 C2 (the owner's condition, 2027-01-01): instead of eleven points, the two ends, then the middle of each half, of each quarter ...
+        // WHY IT ENDS: at the first point outside (nearly always an end), or once a piece is too short for the curve to leave OCCT's accuracy within it.
+        const int                    aWay48 = BRepClass3d_CutRules::Way (BRepClass3d_CutRules::PointEdge);
+        BRepClass3d_CutRules::Record aRecord48 (BRepClass3d_CutRules::PointEdge);
+        Standard_Boolean             aNew48 = Standard_True;
+        if (aWay48 != BRepClass3d_CutRules::Off)
+        {
+          const Standard_Real aLeast = C3d.Resolution (Precision::Confusion());
+          for (const Standard_Real t : {pfbid, plbid})
+            if (aNew48)
+            {
+              ++aRecord48.NewLooks;
+              aNew48 = P3da.SquareDistance (C3d.Value (t)) <= aPrec2;
+            }
+          std::deque<std::pair<Standard_Real, Standard_Real>> aPieces;
+          const Standard_Real aMid = 0.5 * (pfbid + plbid);
+          if (aNew48)
+          {
+            aPieces.push_back ({pfbid, aMid});
+            aPieces.push_back ({aMid, plbid});
+          }
+          while (aNew48 && !aPieces.empty())
+          {
+            const std::pair<Standard_Real, Standard_Real> p = aPieces.front();
+            aPieces.pop_front();
+            const Standard_Real m = 0.5 * (p.first + p.second);
+            if (Abs (p.second - p.first) <= aLeast || m == p.first || m == p.second) continue;
+            ++aRecord48.NewLooks;
+            aNew48 = P3da.SquareDistance (C3d.Value (m)) <= aPrec2;
+            aPieces.push_back ({p.first, m});
+            aPieces.push_back ({m, p.second});
+          }
+          aRecord48.NewDone();
+          degenerated = aNew48;
+        }
+        if (BRepClass3d_CutRules::OldToo (aWay48))
+        {
         degenerated = Standard_True;
         for (Standard_Integer i=0; i <= NBSTEPS; i++)
         {
           Standard_Real U = pfbid + i * du / NBSTEPS;
           gp_Pnt P3db = C3d.Value (U);
           Standard_Real aR2 = P3da.SquareDistance (P3db);
+          ++aRecord48.OldLooks;
           if (aR2 > aPrec2) {
             degenerated = Standard_False;
             break;
           }
+        }
+        }
+        if (aWay48 != BRepClass3d_CutRules::Off)
+        {
+          if (BRepClass3d_CutRules::OldToo (aWay48)) aRecord48.OldDone();
+          const bool isSame = !BRepClass3d_CutRules::OldToo (aWay48) || degenerated == aNew48;
+          if (isSame && !aNew48) aRecord48.Count (true);   // an ordinary edge, told at once: no line of its own
+          else aRecord48.Say (isSame, "edge round (%.4f, %.4f, %.4f): %s (before: %s)", P3da.X(), P3da.Y(), P3da.Z(), aNew48 ? "only a point" : "an edge", degenerated ? "only a point" : "an edge");
+          if (BRepClass3d_CutRules::UsesNew (aWay48)) degenerated = aNew48;
         }
       }//if(!degenerated)
       //-- ----------------------------------------
@@ -409,8 +459,27 @@ void IntTools_FClass2d::Init(const TopoDS_Face& aFace,
         Standard_Real aDefl = Max(FlecheU, FlecheV);
         Standard_Real aDiscrDefl = Min(aDefl*0.1, anExpThick * 10.);
         Standard_Boolean isChanged = Standard_False;
+        // EngineeringStudio 0048 C3 (the owner's condition, 2027-01-01; compared only, OCCT's rounds are the ones used): looking again is worth it only while the error is
+        // larger than the outline is thick AND the last round made it smaller by more than that. Said: at which round the condition would have stopped, and with what error.
+        const int                    aWay48 = BRepClass3d_CutRules::Way (BRepClass3d_CutRules::InsideFace);
+        BRepClass3d_CutRules::Record aRecord48 (BRepClass3d_CutRules::InsideFace);
+        int           aRounds48 = 0, aStop48 = -1;
+        Standard_Real aFirstDefl48 = aDefl, aStopDefl48 = aDefl, aStopThick48 = anExpThick, aStopArea48 = aS, aBefore48 = RealLast();
+        long long     aPoints48 = 0, aStopPoints48 = 0;
         while (aDefl > anExpThick && aDiscrDefl > 1e-7)
         {
+          if (aWay48 != BRepClass3d_CutRules::Off && aStop48 < 0 && !(aBefore48 - aDefl > anExpThick))
+          {
+            aStop48 = aRounds48;
+            aStopDefl48 = aDefl;
+            aStopThick48 = anExpThick;
+            aStopPoints48 = aPoints48;
+            Standard_Real aPer48 = 0.;
+            if (aRounds48 > 0) Poly::PolygonProperties (SeqPnt2d, aStopArea48, aPer48);
+            aRecord48.NewDone();
+          }
+          aBefore48 = aDefl;
+          ++aRounds48;
           // Deflection of the polygon is too much for this ratio of area and perimeter,
           // and this might lead to self-intersections.
           // Discretize the wire more tightly to eliminate the error.
@@ -464,11 +533,22 @@ void IntTools_FClass2d::Init(const TopoDS_Face& aFace,
           anExpThick = Max(2. * Abs(aS) / aPer, 1e-7);
           aDefl = Max(FlecheU, FlecheV);
           aDiscrDefl = Min(aDiscrDefl * 0.1, anExpThick * 10.);
+          aPoints48 += SeqPnt2d.Length();
         }
 
         if (isChanged)
         {
           Poly::PolygonProperties(SeqPnt2d, aS, aPer);
+        }
+        if (aWay48 != BRepClass3d_CutRules::Off && aRounds48 > 0)
+        {
+          if (aStop48 < 0) { aStop48 = aRounds48; aStopDefl48 = aDefl; aStopThick48 = anExpThick; aStopArea48 = aS; aStopPoints48 = aPoints48; aRecord48.NewDone(); }
+          aRecord48.OldDone();
+          aRecord48.NewLooks = aStopPoints48;
+          aRecord48.OldLooks = aPoints48;
+          aRecord48.Say (aStop48 == aRounds48, "outline of %d edge(s), error %.3g at first: the condition stops after %d round(s), error %.3g, thickness %.3g, area %.9g; OCCT after %d, error %.3g, "
+                         "thickness %.3g, area %.9g, %s side", NbEdges, aFirstDefl48, aStop48, aStopDefl48, aStopThick48, aStopArea48, aRounds48, aDefl, anExpThick, aS,
+                         (aStopArea48 > 0.) == (aS > 0.) ? "the same" : "THE OTHER");
         }
         //
         if(FlecheU<Toluv)

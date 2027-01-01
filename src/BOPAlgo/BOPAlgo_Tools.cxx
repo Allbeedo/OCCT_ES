@@ -45,6 +45,9 @@
 #include <gp_Vec.hxx>
 #include <IntTools_Context.hxx>
 #include <IntTools_ReadingRules.hxx>
+#include <BRepClass3d_CutRules.hxx>
+#include <deque>
+#include <utility>
 #include <algorithm>
 #include <NCollection_IncAllocator.hxx>
 #include <NCollection_Vector.hxx>
@@ -890,6 +893,28 @@ Standard_Boolean FindEdgeTangent(const TopoDS_Edge& theEdge,
   return Standard_True;
 }
 
+// EngineeringStudio 0048 C4 (the owner's condition, 2027-01-01): instead of ten points at equal steps, the middle of an edge, then the middles of its halves, of its
+// quarters ... until theLook says yes. WHY IT ENDS: at the first point that tells (nearly always the first), or once a piece is no longer than what joins the edge (its
+// tolerance) or the reading sees (P).
+template <class Look>
+static Standard_Boolean LookAlong48 (const BRepAdaptor_Curve& theCurve, BRepClass3d_CutRules::Record& theRecord, const Look& theLook)
+{
+  const Standard_Real aLeast = theCurve.Resolution (Max (theCurve.Tolerance(), BRepClass3d_CutRules::P()));
+  std::deque<std::pair<Standard_Real, Standard_Real>> aPieces (1, std::make_pair (theCurve.FirstParameter(), theCurve.LastParameter()));
+  while (!aPieces.empty())
+  {
+    const std::pair<Standard_Real, Standard_Real> p = aPieces.front();
+    aPieces.pop_front();
+    const Standard_Real m = 0.5 * (p.first + p.second);
+    if (theRecord.NewLooks > 0 && (p.second - p.first <= aLeast || m == p.first || m == p.second)) continue;   // the middle of the whole always
+    ++theRecord.NewLooks;
+    if (theLook (m)) return Standard_True;
+    aPieces.push_back (std::make_pair (p.first, m));
+    aPieces.push_back (std::make_pair (m, p.second));
+  }
+  return Standard_False;
+}
+
 //=======================================================================
 //function : FindEdgeTangent
 //purpose  : Finds the tangent for the edge
@@ -911,15 +936,45 @@ Standard_Boolean FindEdgeTangent(const BRepAdaptor_Curve& theCurve,
   const Standard_Integer aNbP = 11;
   const Standard_Real aDt = (aT2 - aT1) / aNbP;
   //
+  // EngineeringStudio 0048 C4: see LookAlong48
+  const int                    aWay48 = BRepClass3d_CutRules::Way (BRepClass3d_CutRules::Direction);
+  BRepClass3d_CutRules::Record aRecord48 (BRepClass3d_CutRules::Direction);
+  gp_Vec                       aNewTangent48;
+  Standard_Boolean             isNew48 = Standard_False, isOld48 = Standard_False;
+  if (aWay48 != BRepClass3d_CutRules::Off)
+  {
+    isNew48 = LookAlong48 (theCurve, aRecord48, [&] (Standard_Real t) {
+      gp_Pnt aP;
+      theCurve.D1 (t, aP, aNewTangent48);
+      return aNewTangent48.Magnitude() > Precision::Confusion();
+    });
+    aRecord48.NewDone();
+  }
+  if (BRepClass3d_CutRules::OldToo (aWay48))
+  {
   for (aT = aT1 + aDt; aT <= aT2; aT += aDt) {
     gp_Pnt aP;
     theCurve.D1(aT, aP, theTangent);
+    ++aRecord48.OldLooks;
     if (theTangent.Magnitude() > Precision::Confusion()) {
-      return Standard_True;
+      isOld48 = Standard_True;
+      break;
     }
   }
+  }
   //
-  return Standard_False;
+  if (aWay48 != BRepClass3d_CutRules::Off)
+  {
+    if (BRepClass3d_CutRules::OldToo (aWay48)) aRecord48.OldDone(); else isOld48 = isNew48;
+    if (isNew48 == isOld48 && aRecord48.NewLooks == 1) aRecord48.Count (true);
+    else aRecord48.Say (isNew48 == isOld48, "the direction of an edge: %s (before: %s)", isNew48 ? "found" : "none", isOld48 ? "found" : "none");
+    if (BRepClass3d_CutRules::UsesNew (aWay48))
+    {
+      theTangent = aNewTangent48;
+      return isNew48;
+    }
+  }
+  return isOld48;
 }
 
 //=======================================================================
@@ -963,15 +1018,48 @@ Standard_Boolean FindPlane(const BRepAdaptor_Curve& theCurve,
       gp_Vec aV1;
       theCurve.D1(aT, aP1, aV1);
       //
+      // EngineeringStudio 0048 C4: see LookAlong48
+      const int                    aWay48 = BRepClass3d_CutRules::Way (BRepClass3d_CutRules::Direction);
+      BRepClass3d_CutRules::Record aRecord48 (BRepClass3d_CutRules::Direction);
+      gp_Vec                       aNewN48;
+      Standard_Boolean             isNew48 = Standard_False;
+      if (aWay48 != BRepClass3d_CutRules::Off)
+      {
+        isNew48 = LookAlong48 (theCurve, aRecord48, [&] (Standard_Real t) {
+          gp_Pnt aP2;
+          gp_Vec aV2;
+          theCurve.D1 (t, aP2, aV2);
+          aNewN48 = aV1 ^ aV2;
+          return aNewN48.Magnitude() > Precision::Confusion();
+        });
+        aRecord48.NewDone();
+      }
+      if (BRepClass3d_CutRules::OldToo (aWay48))
       for (aT = aT1 + aDt; aT <= aT2; aT += aDt) {
         gp_Pnt aP2;
         gp_Vec aV2;
         theCurve.D1(aT, aP2, aV2);
+        ++aRecord48.OldLooks;
         //
         aVN = aV1^aV2;
         if (aVN.Magnitude() > Precision::Confusion()) {
           bFound = Standard_True;
           break;
+        }
+      }
+      if (aWay48 != BRepClass3d_CutRules::Off)
+      {
+        const bool isBoth = BRepClass3d_CutRules::OldToo (aWay48);
+        if (isBoth) aRecord48.OldDone();
+        // the same: both found or neither, and the two planes lean by no more than OCCT's own accuracy over the edge's own direction
+        const double aLean  = isBoth && bFound && isNew48 ? aVN.Crossed (aNewN48).Magnitude() / (aVN.Magnitude() * aNewN48.Magnitude()) : 0.;
+        const bool   isSame = !isBoth || (bFound == isNew48 && aLean <= Precision::Confusion());
+        if (isSame && aRecord48.NewLooks == 1) aRecord48.Count (true);
+        else aRecord48.Say (isSame, "the plane of a free edge: %s (before: %s), leaning by %.3g", isNew48 ? "found" : "none", bFound ? "found" : "none", aLean);
+        if (BRepClass3d_CutRules::UsesNew (aWay48))
+        {
+          bFound = isNew48;
+          aVN    = aNewN48;
         }
       }
       break;
