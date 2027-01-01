@@ -28,6 +28,7 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_DataMap.hxx>
 #include <Standard_Transient.hxx>
+#include <Message_ProgressRange.hxx>
 #include <Standard_Integer.hxx>
 class HLRBRep_Data;
 class HLRTopoBRep_OutLiner;
@@ -49,6 +50,10 @@ public:
 
   //! update the DataStructure.
   Standard_EXPORT void Update();
+
+  //! update the DataStructure, stopping when <theRange> is broken (its UserBreak):
+  //! the DataStructure is then left empty, and a Hide after it hides nothing.
+  Standard_EXPORT void Update(const Message_ProgressRange& theRange);
 
   //! add the shape <S>.
   Standard_EXPORT void Load(const occ::handle<HLRTopoBRep_OutLiner>& S,
@@ -109,6 +114,10 @@ public:
   //! hide all the DataStructure.
   Standard_EXPORT void Hide();
 
+  //! hide all the DataStructure, stopping when <theRange> is broken (its UserBreak):
+  //! the edges are then hidden only in part, and the caller is to drop the result.
+  Standard_EXPORT void Hide(const Message_ProgressRange& theRange);
+
   //! hide the Shape <S> by itself.
   Standard_EXPORT void Hide(const int I);
 
@@ -129,11 +138,19 @@ private:
   //! DataStructure.
   Standard_EXPORT void HideSelected(const int I, const bool SideFace);
 
+  //! true once the range given to Update or Hide is broken.
+  bool Stopped() const { return myRange != NULL && myRange->UserBreak(); }
+
   occ::handle<HLRBRep_Data>                                                       myDS;
   HLRAlgo_Projector                                                               myProj;
   NCollection_Sequence<HLRBRep_ShapeBounds>                                       myShapes;
   NCollection_DataMap<TopoDS_Shape, BRepTopAdaptor_Tool, TopTools_ShapeMapHasher> myMapOfShapeTool;
   bool                                                                            myDebug;
+  //! the range of the Update or Hide in progress, NULL outside them.
+  const Message_ProgressRange* myRange;
 };
+
+//! Update and Hide take a progress range to stop on (a patch carried by EngineeringStudio).
+#define HLRBRep_InternalAlgo_HasProgress 1
 
 #endif // _HLRBRep_InternalAlgo_HeaderFile

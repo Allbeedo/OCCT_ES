@@ -42,6 +42,14 @@ void HLRBRep_Hider::Hide(
   const int                                                                        FI,
   NCollection_DataMap<TopoDS_Shape, BRepTopAdaptor_Tool, TopTools_ShapeMapHasher>& MST)
 {
+  Hide(FI, MST, Message_ProgressRange());
+}
+
+void HLRBRep_Hider::Hide(
+  const int                                                                        FI,
+  NCollection_DataMap<TopoDS_Shape, BRepTopAdaptor_Tool, TopTools_ShapeMapHasher>& MST,
+  const Message_ProgressRange&                                                     theRange)
+{
   // *****************************************************************
   //
   // This algorithm hides a set of edges stored in the data structure <myDS>
@@ -98,7 +106,9 @@ void HLRBRep_Hider::Hide(
   NCollection_Array1<HLRBRep_EdgeData>& myEData = myDS->EDataArray();
 
   for (; myDS->MoreEdge(); myDS->NextEdge())
-  {                       // loop on the Edges
+  { // loop on the Edges
+    if (theRange.UserBreak())
+      return;             // stopped: the rest is not hidden
     int E = myDS->Edge(); // *****************
 
     try
@@ -113,6 +123,8 @@ void HLRBRep_Hider::Hide(
            myDS->MoreInterference(); // *****************************
            myDS->NextInterference())
       {
+        if (theRange.UserBreak())
+          return;
         if (myDS->RejectedInterference())
         {
           if (myDS->AboveInterference() && myDS->SimpleHidingFace())

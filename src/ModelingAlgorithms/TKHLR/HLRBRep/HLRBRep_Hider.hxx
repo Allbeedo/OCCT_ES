@@ -26,6 +26,7 @@
 #include <BRepTopAdaptor_Tool.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_DataMap.hxx>
+#include <Message_ProgressRange.hxx>
 class HLRBRep_Data;
 
 class HLRBRep_Hider
@@ -46,6 +47,13 @@ public:
   Standard_EXPORT void Hide(
     const int                                                                        FI,
     NCollection_DataMap<TopoDS_Shape, BRepTopAdaptor_Tool, TopTools_ShapeMapHasher>& MST);
+
+  //! the same, stopping between the edges and their intersections when <theRange>
+  //! is broken (its UserBreak): the edges are then hidden by <FI> only in part.
+  Standard_EXPORT void Hide(
+    const int                                                                        FI,
+    NCollection_DataMap<TopoDS_Shape, BRepTopAdaptor_Tool, TopTools_ShapeMapHasher>& MST,
+    const Message_ProgressRange&                                                     theRange);
 
 private:
   occ::handle<HLRBRep_Data> myDS;

@@ -48,7 +48,8 @@ static int HLRBRep_InternalAlgo_TRACE10 = true;
 //=================================================================================================
 
 HLRBRep_InternalAlgo::HLRBRep_InternalAlgo()
-    : myDebug(false)
+    : myDebug(false),
+      myRange(NULL)
 {
 }
 
@@ -60,6 +61,7 @@ HLRBRep_InternalAlgo::HLRBRep_InternalAlgo(const occ::handle<HLRBRep_InternalAlg
   myProj   = A->Projector();
   myShapes = A->SeqOfShapeBounds();
   myDebug  = A->Debug();
+  myRange  = NULL;
 }
 
 //=================================================================================================
@@ -78,6 +80,13 @@ HLRAlgo_Projector& HLRBRep_InternalAlgo::Projector()
 
 //=================================================================================================
 
+void HLRBRep_InternalAlgo::Update(const Message_ProgressRange& theRange)
+{
+  myRange = &theRange;
+  Update();
+  myRange = NULL;
+}
+
 void HLRBRep_InternalAlgo::Update()
 {
   if (!myShapes.IsEmpty())
@@ -89,6 +98,12 @@ void HLRBRep_InternalAlgo::Update()
 
     for (i = 1; i <= n; i++)
     {
+      if (Stopped())
+      { // stopped: nothing is kept, a Hide after it hides nothing
+        delete[] DS;
+        myDS.Nullify();
+        return;
+      }
       HLRBRep_ShapeBounds& SB = myShapes(i);
       try
       {
@@ -557,6 +572,13 @@ void HLRBRep_InternalAlgo::PartialHide()
 
 //=================================================================================================
 
+void HLRBRep_InternalAlgo::Hide(const Message_ProgressRange& theRange)
+{
+  myRange = &theRange;
+  Hide();
+  myRange = NULL;
+}
+
 void HLRBRep_InternalAlgo::Hide()
 {
   if (!myDS.IsNull())
@@ -570,6 +592,8 @@ void HLRBRep_InternalAlgo::Hide()
 
     for (i = 1; i <= n; i++)
     {
+      if (Stopped())
+        return;
       Hide(i);
     }
 
@@ -577,6 +601,8 @@ void HLRBRep_InternalAlgo::Hide()
     {
       for (j = 1; j <= n; j++)
       {
+        if (Stopped())
+          return;
         if (i != j)
         {
           Hide(i, j);
@@ -761,6 +787,8 @@ void HLRBRep_InternalAlgo::HideSelected(const int I, const bool SideFace)
 
       for (f = 1; f <= nf; f++)
       {
+        if (Stopped())
+          return;
         HLRBRep_FaceData& fd = aFDataArray.ChangeValue(f);
         if (fd.Selected())
         {
@@ -931,6 +959,8 @@ void HLRBRep_InternalAlgo::HideSelected(const int I, const bool SideFace)
     QWE = 0;
     for (f = 1; f <= nf; f++)
     {
+      if (Stopped())
+        return;
       int               fi = Index(f);
       HLRBRep_FaceData& fd = aFDataArray.ChangeValue(fi);
       if (fd.Selected())
@@ -960,7 +990,10 @@ void HLRBRep_InternalAlgo::HideSelected(const int I, const bool SideFace)
               printf("\n");
             }
           }
-          Cache.Hide(fi, myMapOfShapeTool);
+          if (myRange != NULL)
+            Cache.Hide(fi, myMapOfShapeTool, *myRange);
+          else
+            Cache.Hide(fi, myMapOfShapeTool);
         }
       }
     }
