@@ -2239,14 +2239,17 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
     for (It3.Initialize(myVEMap(V)); It3.More() && !trouve; It3.Next())
     {
       E = TopoDS::Edge(It3.Value());
-      if (!E.IsSame(Edge[2]) && (containE(F2, E)))
+      // EngineeringStudio: CV2's edge is Edge[nbface] (set just above); Edge[2] is it only when
+      // nbface is 2 — at a vertex of five faces or more Edge[2] is still empty here and
+      // TopExp::FirstVertex read a null edge.
+      if (!E.IsSame(Edge[nbface]) && (containE(F2, E)))
       {
         trouve = true;
       }
     }
     TopoDS_Vertex Vt, V3, V4;
-    V1 = TopExp::FirstVertex(Edge[2]);
-    V2 = TopExp::LastVertex(Edge[2]);
+    V1 = TopExp::FirstVertex(Edge[nbface]);
+    V2 = TopExp::LastVertex(Edge[nbface]);
     if (V.IsSame(V1))
     {
       Vt = V2;
@@ -2269,7 +2272,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
     dist2 = (BRep_Tool::Pnt(Vt)).Distance(BRep_Tool::Pnt(Vtx));
     if (dist2 < dist1)
     {
-      Edge[2] = E;
+      Edge[nbface] = E;
       TopAbs_Orientation ori;
       if (V2.IsSame(V3) || V1.IsSame(V4))
       {
@@ -2582,7 +2585,33 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
   {
     nbface  = 1;
     Face[0] = face;
-    Edge[1] = Edge[2];
+    // EngineeringStudio: the fillet ends on one face, limited by CV1's edge and CV2's edge. OCCT
+    // copied CV2's edge from Edge[2], where it is stored only when the vertex has three or four
+    // faces (nbface 2); at a vertex of five faces or more it was stored at Edge[nface-2], Edge[2]
+    // was empty, and the null Edge[1] was read by BRep_Tool::CurveOnSurface below — a segmentation
+    // fault instead of a failed corner (a Fillet R0.5 on two edges ending at a vertex of five
+    // faces). CV2.Arc() is that edge in every case (the CV2-on-a-vertex block above keeps it with
+    // SetArc).
+    Edge[1] = CV2.Arc();
+  }
+
+  // EngineeringStudio: every face and limiting edge the intersection below reads must have been
+  // found. A corner where the search above left one empty is refused with an ordinary
+  // Standard_Failure, which ChFi3d_Builder::Compute catches per vertex (a bad vertex, the fillet
+  // not done) — never read as a null shape.
+  for (int k = 0; k <= nbface; k++)
+  {
+    if (Edge[k].IsNull())
+    {
+      throw Standard_Failure("IntersectionAtEnd : an edge limiting the corner was not found");
+    }
+  }
+  for (int k = 0; k < nbface; k++)
+  {
+    if (Face[k].IsNull())
+    {
+      throw Standard_Failure("IntersectionAtEnd : a face at the corner was not found");
+    }
   }
 
   NCollection_Array1<double> Pardeb(1, 4), Parfin(1, 4);
