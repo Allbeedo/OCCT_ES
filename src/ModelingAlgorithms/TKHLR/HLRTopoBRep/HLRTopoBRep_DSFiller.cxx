@@ -67,12 +67,13 @@
 #include <TopoDS_Vertex.hxx>
 #include <gp_Vec.hxx>
 
-// 0029: with the flag set on this thread (our drawing reading only), an edge whose tangent makes
-// the same angle with the view all along it (a straight line, one seen as a point too, a circle
-// seen along its axis) has no place where its projection turns back: nothing is refined. Without
-// the flag as before: every one of its 199 inner samples counts as a least and is refined in 80
-// steps — refused at its end, or on an edge seen as a point cut there.
+// 0029: an edge whose tangent makes the same angle with the view all along it (a straight line, one
+// seen as a point too, a circle seen along its axis) has no place where its projection turns back:
+// nothing is refined, always. Before, without the flag below, every one of its 199 inner samples
+// counted as a least and was refined in 80 steps — refused at its end, or on an edge seen as a
+// point cut there. The flag (our drawing reading only) is now for 0031 and the counts.
 #include <Standard_Macro.hxx>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 
@@ -285,20 +286,12 @@ static std::vector<Contap_Point> foldsOf(const TopoDS_Edge& E, const gp_Vec& D)
     t[k] = a0 + (a1 - a0) * k / n;
     f[k] = across(t[k]);
   }
-  if (foldsSkip) // 0029: the same angle at every sample (0 too: an edge seen as a point turns back
-                 // nowhere)
+  // 0029: the same angle at every sample (0 too: an edge seen as a point turns back nowhere)
+  const auto [least, most] = std::minmax_element(f.begin(), f.end());
+  if (*most - *least <= 1e-9)
   {
-    double least = f[0], most = f[0];
-    for (int k = 1; k <= n; k++)
-    {
-      least = std::min(least, f[k]);
-      most  = std::max(most, f[k]);
-    }
-    if (most - least <= 1e-9)
-    {
-      foldsSkipped++;
-      return found;
-    }
+    foldsSkipped++;
+    return found;
   }
   TopoDS_Vertex VF, VL;
   TopExp::Vertices(E, VF, VL);
