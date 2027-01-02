@@ -725,8 +725,10 @@ static double volumePropertiesGK(const TopoDS_Shape& theShape,
         const double aD = gp_Vec(aLoc, aPln.Location()).Dot(gp_Vec(aN));
         GProp_GProps anArea;
         const double anAreaError = BRepGProp::SurfaceProperties(aFace, anArea, aTol);
-        const double anA         = std::abs(anArea.Mass());
-        const double aMass       = aD * anA / 3.;
+        // The area with its sign: a face whose outline runs the wrong way round has a negative one,
+        // and the integral counts it so.
+        const double anA   = anArea.Mass();
+        const double aMass = aD * anA / 3.;
         anError += std::abs(aMass) * std::max(anAreaError, 0.);
         theProps.Add(FlatPart(aLoc, aMass));
         if (FILE* f = flatLog())
